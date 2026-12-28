@@ -43,7 +43,7 @@ curl --proxy socks5h://127.0.0.1:1080 --proxy-user alice https://example.com/
 
 ## 数据与更新
 
-Compose 命名卷 data 挂载至 /data，包含 socksrouter.db、可能存在的 SQLite 辅助文件及 master.key。管理员与用户密码用 Argon2id 保存，上游密码用 AES-GCM 加密。整个卷包含解密密钥，备份应加密并限制访问权限。不要使用 docker compose down -v 删除持久化数据。
+Compose 命名卷 data 挂载至 /data，包含 socksrouter.db、可能存在的 SQLite 辅助文件及 master.key。管理员密码仅保存 Argon2id 哈希，上游密码使用 AES-GCM 加密。**新建或重新设置的 SOCKS5 用户密码以明文存入数据库，可在“查看鉴权”中读取。** 请限制数据库与备份的访问权限。整个卷包含解密密钥，备份应加密并限制访问权限。不要使用 docker compose down -v 删除持久化数据。
 
 ```sh
 umask 077
@@ -68,3 +68,9 @@ WEB_ADDR=127.0.0.1:18081 SOCKS_ADDR=127.0.0.1:1081 DATA_DIR=./data go run .
 ```
 
 测试覆盖并发首次设置、会话撤销、重启持久化、两种模拟上游、故障拒绝、流量归属及私网目标过滤。Web 接口使用同源 JSON POST，请求状态为 /api/status，健康探针为 GET /health。
+
+## 生成账号和复制连接
+
+新增用户时可点击“随机生成用户名和密码”，也可手动修改。保存后在用户列表点击“复制连接”会复制包含密码的 `socks5://用户名:密码@主机:端口` 链接。请妥善保护剪贴板内容。历史账号须重新输入原密码或设置新密码并保存一次，才可复制。
+
+默认使用浏览器当前主机名和 1080 端口。若对外地址不同，可为服务设置环境变量 `PUBLIC_SOCKS_ENDPOINT`，格式为 `主机名:端口`。

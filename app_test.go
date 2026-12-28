@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -70,7 +71,11 @@ func TestRouting(t *testing.T) {
 		l := listen(t)
 		a.Lock()
 		a.Users[id] = User{ID: id, Name: protocol, Enabled: true, Node: id}
-		a.Hashes[id] = auth
+		if id == 1 {
+			a.Hashes[id] = auth
+		} else {
+			a.Passwords[id] = "client-password"
+		}
 		a.Nodes[id] = Node{ID: id, Name: protocol, Protocol: protocol, Host: "127.0.0.1", Port: l.Addr().(*net.TCPAddr).Port, Enabled: true}
 		a.Unlock()
 		go func() {
@@ -154,5 +159,53 @@ func TestPrivateTargets(t *testing.T) {
 		if _, e := dial(Node{}, "", net.JoinHostPort(s, strconv.Itoa(i+1)), 1); e == nil || e.Error() != "目标地址受限" {
 			t.Fatal(s, e)
 		}
+	}
+}
+
+func TestCredentialCopy(t *testing.T) {
+	dir := t.TempDir()
+	a := openApp(dir)
+	defer func() { a.db.Close() }()
+	request := func(action, body string, want int) string {
+		r := httptest.NewRequest("POST", "http://localhost/api/"+action, bytes.NewBufferString(body))
+		r.Header.Set("Content-Type", "application/json")
+		r.AddCookie(&http.Cookie{Name: "socksrouter_session", Value: "test"})
+		w := httptest.NewRecorder()
+		a.handler().ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("%s: %d", action, w.Code)
+		}
+		return w.Body.String()
+	}
+	const id = `{"ID":1}`
+	request("credentials", id, 401)
+	a.sessions["test"] = time.Now().Add(time.Hour)
+	request("user", `{"User":{"Name":"alice","Enabled":true},"Password":"pass@1:"}`, 200)
+	if strings.Contains(request("state", "{}", 200), "pass@1:") {
+		t.Fatal("state leaked password")
+	}
+	var b []byte
+	must(a.db.QueryRow("SELECT body FROM config").Scan(&b))
+	if !bytes.Contains(b, []byte("pass@1:")) || a.Hashes[1] != "" {
+		t.Fatal("expected plaintext only")
+	}
+	a.db.Close()
+	a = openApp(dir)
+	a.sessions["test"] = time.Now().Add(time.Hour)
+	request("user", `{"User":{"ID":1,"Name":"alice2","Enabled":true}}`, 200)
+	got := request("credentials", id, 200)
+	if !strings.Contains(got, "pass@1:") || !strings.Contains(got, "alice2") {
+		t.Fatal("incorrect after restart and rename")
+	}
+	delete(a.Passwords, 1)
+	request("credentials", id, 400)
+	request("user", `{"User":{"ID":1,"Name":"alice2"},"Password":"changed"}`, 200)
+	if !strings.Contains(request("credentials", id, 200), "changed") {
+		t.Fatal("stale password")
+	}
+	request("deleteUser", id, 200)
+	request("credentials", id, 400)
+	if len(a.Passwords) != 0 {
+		t.Fatal("leftover credential")
 	}
 }

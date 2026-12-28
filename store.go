@@ -36,13 +36,13 @@ type Settings struct {
 }
 type Event struct{ Time, Kind, Message string }
 type Config struct {
-	Admin, Hash     string
-	Next            int
-	Users           map[int]User
-	Nodes           map[int]Node
-	Hashes, Secrets map[int]string
-	Settings        Settings
-	Events          []Event
+	Admin, Hash                string
+	Next                       int
+	Users                      map[int]User
+	Nodes                      map[int]Node
+	Hashes, Secrets, Passwords map[int]string
+	Settings                   Settings
+	Events                     []Event
 }
 type Key struct {
 	Hour       int64
@@ -89,7 +89,7 @@ func openApp(dir string) *App {
  CREATE TABLE IF NOT EXISTS traffic(hour INTEGER,user TEXT,node TEXT,up INTEGER,down INTEGER,PRIMARY KEY(hour,user,node));`)
 	must(e)
 	a := &App{db: db, started: time.Now(), sessions: map[string]time.Time{}, attempts: map[string]int{}, pending: map[Key]Count{}, live: map[int]*Conn{}}
-	a.Config = Config{Users: map[int]User{}, Nodes: map[int]Node{}, Hashes: map[int]string{}, Secrets: map[int]string{}, Settings: Settings{10, 300, 10000, false}, Events: []Event{}}
+	a.Config = Config{Users: map[int]User{}, Nodes: map[int]Node{}, Hashes: map[int]string{}, Secrets: map[int]string{}, Passwords: map[int]string{}, Settings: Settings{10, 300, 10000, false}, Events: []Event{}}
 	var b []byte
 	e = db.QueryRow("SELECT body FROM config WHERE id=1").Scan(&b)
 	if e != sql.ErrNoRows {

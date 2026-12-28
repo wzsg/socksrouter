@@ -87,6 +87,20 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 		}
 		ok(map[string]any{"today": a.today(), "total": a.total, "admin": a.Admin, "users": a.Users, "nodes": a.Nodes, "settings": a.Settings, "live": live, "events": a.Events, "started": a.started})
 		return
+	case "credentials":
+		u, found := a.Users[q.ID]
+		if !found {
+			fail("用户不存在")
+			return
+		}
+		password := a.Passwords[u.ID]
+		if password == "" {
+			fail("旧账号没有可复制的密码。请编辑用户，重新输入原密码或设置新密码后保存。")
+			return
+		}
+		a.event("操作", "读取代理连接信息 "+u.Name)
+		ok(map[string]string{"name": u.Name, "password": password, "endpoint": env("PUBLIC_SOCKS_ENDPOINT", "")})
+		return
 	case "history":
 		buckets, e := a.history(q.From, q.To)
 		if e != nil {
@@ -194,7 +208,8 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 		u.Used = old.Used
 		u.Period = period(u.Cycle)
 		if q.Password != "" {
-			a.Hashes[u.ID] = hash(q.Password)
+			a.Passwords[u.ID] = q.Password
+			delete(a.Hashes, u.ID)
 		}
 		a.Users[u.ID] = u
 		if !usable(u) || q.Disconnect {
@@ -214,6 +229,7 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 		} else {
 			delete(a.Users, q.ID)
 			delete(a.Hashes, q.ID)
+			delete(a.Passwords, q.ID)
 			disconnect = q.ID
 			msg = "删除用户 " + u.Name
 		}

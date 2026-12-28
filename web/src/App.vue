@@ -2,6 +2,8 @@
 import { ref, computed, onMounted, nextTick } from "vue";
 import {
   Boxes,
+  Shuffle,
+  Copy,
   Users,
   Activity,
   Server,
@@ -108,6 +110,7 @@ function toast(s: string) {
   timer = setTimeout(() => (notice.value = ""), 4000);
 }
 function screen(s: string) {
+  credentials.value = null;
   mode.value = s;
   window.history.replaceState(null, "", s === "app" ? "/" : "/" + s);
   panel.value = "";
@@ -260,8 +263,51 @@ function go(i: number) {
   if (i === 0) draw();
   if (i === 6) cfg.value = { ...state.value.settings };
 }
+const revealPassword = ref(false);
+function randomText(length: number) {
+  const alphabet =
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_";
+  return Array.from(
+    crypto.getRandomValues(new Uint8Array(length)),
+    (v) => alphabet[v & 63],
+  ).join("");
+}
+function generateUser() {
+  do {
+    form.value.Name = "u_" + randomText(10);
+  } while (users.value.some((u) => u.Name === form.value.Name));
+  pass.value = randomText(24);
+}
+const credentials = ref<{
+  name: string;
+  password: string;
+  address: string;
+  id: number;
+} | null>(null);
+async function copyConnection(id: number, view = false) {
+  const { name, password, endpoint } = await api("credentials", { ID: id });
+  const address = endpoint || location.hostname + ":1080";
+  if (view) {
+    credentials.value = { name, password, address, id };
+    return;
+  }
+  const uri =
+    "socks5://" +
+    encodeURIComponent(name) +
+    ":" +
+    encodeURIComponent(password) +
+    "@" +
+    address;
+  try {
+    await navigator.clipboard.writeText(uri);
+    toast("已复制 SOCKS5 连接信息（含密码）");
+  } catch {
+    window.prompt("浏览器未允许自动复制，请手动复制以下连接（含密码）", uri);
+  }
+}
 function open(type: string, row: any = {}) {
   panel.value = type;
+  revealPassword.value = false;
   form.value = {
     Enabled: true,
     Max: 100,
@@ -279,6 +325,7 @@ async function change(action: string, data = {}, ask = "") {
   if (ask && !confirm(ask)) return;
   await api(action, data);
   panel.value = "";
+  pass.value = "";
   toast("已保存");
   await refresh();
 }
@@ -633,6 +680,20 @@ onMounted(() => {
                   </td>
                   <td>{{ x.Expires || "永久" }}</td>
                   <td>
+                    <button
+                      class="link"
+                      @click="run(() => copyConnection(x.ID, true))"
+                    >
+                      查看鉴权
+                    </button>
+                    <button
+                      class="link"
+                      title="复制 SOCKS5 链接，包含用户名和密码"
+                      :disabled="busy"
+                      @click="run(() => copyConnection(x.ID))"
+                    >
+                      <Copy />复制连接
+                    </button>
                     <button class="link" @click="open('用户', x)">编辑</button
                     ><button
                       class="link"
@@ -791,6 +852,35 @@ onMounted(() => {
         </div>
       </article>
     </main>
+    <div
+      v-if="credentials"
+      class="overlay"
+      @click.self="credentials = null"
+      @keydown.esc="credentials = null"
+    >
+      <section class="drawer" role="dialog" aria-label="连接鉴权信息">
+        <div class="row">
+          <h3>连接鉴权信息</h3>
+          <span class="grow" /><button
+            aria-label="关闭"
+            @click="credentials = null"
+          >
+            <X />
+          </button>
+        </div>
+        <label
+          >SOCKS5 服务器<input readonly :value="credentials.address"
+        /></label>
+        <label>用户名<input readonly :value="credentials.name" /></label>
+        <label>密码<input readonly :value="credentials.password" /></label>
+        <button
+          class="primary"
+          @click="run(() => copyConnection(credentials!.id))"
+        >
+          <Copy />复制连接
+        </button>
+      </section>
+    </div>
     <div v-if="panel" class="overlay" @click.self="panel = ''">
       <form class="drawer" @submit.prevent="run(save)">
         <div class="row">
@@ -819,6 +909,14 @@ onMounted(() => {
               v-model="repeat" /></label
         ></template>
         <template v-else>
+          <button
+            v-if="panel === '用户' && !form.ID"
+            class="generate"
+            type="button"
+            @click="generateUser"
+          >
+            <Shuffle />随机生成用户名和密码
+          </button>
           <label
             >{{ panel === "用户" ? "用户名" : "节点名称"
             }}<input required v-model.trim="form.Name"
@@ -847,13 +945,30 @@ onMounted(() => {
             /></label>
           </template>
           <label
-            >密码{{ form.ID ? "（留空保持原密码）" : ""
-            }}<input
-              autocomplete="new-password"
-              type="password"
-              :required="panel === '用户' && !form.ID"
-              v-model="pass"
-          /></label>
+            >密码{{ form.ID ? "（留空保持原密码）" : "" }}
+            <div class="field">
+              <input
+                autocomplete="new-password"
+                :type="revealPassword ? 'text' : 'password'"
+                :required="panel === '用户' && !form.ID"
+                v-model="pass"
+              /><button
+                type="button"
+                class="link"
+                :aria-label="revealPassword ? '隐藏密码' : '显示密码'"
+                @click="revealPassword = !revealPassword"
+              >
+                <component :is="revealPassword ? EyeOff : Eye" />
+              </button></div
+          ></label>
+          <button
+            v-if="panel === '用户' && form.ID"
+            type="button"
+            class="link"
+            @click="pass = randomText(24)"
+          >
+            <Shuffle />随机生成新密码
+          </button>
           <template v-if="panel === '用户'"
             ><label
               >代理出口<select v-model="form.Node">

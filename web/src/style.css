@@ -430,3 +430,18 @@ th {
     padding: 4px;
   }
 }
+
+.generate {
+  margin-top: 20px;
+  width: 100%;
+  color: #4152cf;
+  background: #f2f4ff;
+  border-color: #d8ddff;
+}
+td .link {
+  gap: 4px;
+}
+td .link svg {
+  width: 15px;
+  height: 15px;
+}

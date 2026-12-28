@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/subtle"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -41,6 +42,14 @@ func field(c net.Conn) string {
 	}
 	return string(b)
 }
+
+// Old accounts keep working until the administrator supplies a password again.
+func (a *App) storedCredential(id int) string {
+	if p := a.Passwords[id]; p != "" {
+		return "P" + p
+	}
+	return "H" + a.Hashes[id]
+}
 func (a *App) authenticate(c net.Conn, ip string) (int, string) {
 	var h [2]byte
 	if _, e := io.ReadFull(c, h[:]); e != nil || h[0] != 5 {
@@ -70,9 +79,12 @@ func (a *App) authenticate(c net.Conn, ip string) (int, string) {
 			}
 		}
 	}
-	digest := a.Hashes[id]
+	credential := a.storedCredential(id)
 	a.Unlock()
-	ok := id != 0 && check(p, digest)
+	ok := id != 0 && subtle.ConstantTimeCompare([]byte(p), []byte(credential[1:])) == 1
+	if id != 0 && credential[0] == 'H' {
+		ok = check(p, credential[1:])
+	}
 	a.Lock()
 	if !ok {
 		a.attempts[key]++
@@ -86,7 +98,7 @@ func (a *App) authenticate(c net.Conn, ip string) (int, string) {
 		return 0, ""
 	}
 	c.Write([]byte{1, 0})
-	return id, digest
+	return id, credential
 }
 func address(c net.Conn) (string, byte) {
 	var h [4]byte
@@ -242,7 +254,7 @@ func (a *App) serve(c net.Conn) {
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(15 * time.Second))
 	ip, _, _ := net.SplitHostPort(c.RemoteAddr().String())
-	uid, digest := a.authenticate(c, ip)
+	uid, credential := a.authenticate(c, ip)
 	if uid == 0 {
 		return
 	}
@@ -263,7 +275,7 @@ func (a *App) serve(c net.Conn) {
 			total++
 		}
 	}
-	if !usable(u) || digest != a.Hashes[uid] || e != nil || u.Node != 0 && n.ID == 0 || u.Max > 0 && total >= u.Max || len(a.live) >= s.Max {
+	if !usable(u) || credential != a.storedCredential(uid) || e != nil || u.Node != 0 && n.ID == 0 || u.Max > 0 && total >= u.Max || len(a.live) >= s.Max {
 		a.Unlock()
 		reply(2)
 		return
