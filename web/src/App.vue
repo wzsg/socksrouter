@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UserGroups from "./UserGroups.vue";
 import BulkActions from "./BulkActions.vue";
 import Providers from "./Providers.vue";
 import BatchNodes from "./BatchNodes.vue";
@@ -95,6 +96,19 @@ const state = ref<any>({ users: {}, nodes: {}, live: [], events: [] }),
   batch = ref(false),
   testing = ref(0),
   limit = ref(0);
+const groups = computed<{ ID: number; Name: string }[]>(() =>
+  Object.values(state.value.groups || {}),
+);
+const groupFilter = ref<number | "">("");
+const groupName = (id: number) => state.value.groups?.[id]?.Name || "未分组";
+watch(groups, () => {
+  if (groupFilter.value && !state.value.groups?.[groupFilter.value])
+    groupFilter.value = "";
+});
+function filterMembers(id: number) {
+  query.value = filter.value = statusFilter.value = "";
+  groupFilter.value = id;
+}
 const providers = computed<any[]>(() =>
   Object.values(state.value.providers || {}),
 );
@@ -340,6 +354,7 @@ function go(i: number, push = true) {
 
   selected.value.clear();
   statusFilter.value = "";
+  groupFilter.value = "";
   page.value = i;
   query.value = filter.value = "";
   menu.value = false;
@@ -436,6 +451,7 @@ function open(type: string, row: any = {}, bulk = false) {
   form.value = {
     Enabled: true,
     Max: 100,
+    GroupID: type === "用户" ? groupFilter.value || 0 : 0,
     ProviderID: 0,
     UDP: type === "用户" && state.value.settings.DefaultUDP,
     MaxUDP: 0,
@@ -555,6 +571,9 @@ const rows = computed<any[]>(() =>
     page.value
   ].filter(
     (x: any) =>
+      (page.value !== 1 ||
+        groupFilter.value === "" ||
+        x.GroupID === groupFilter.value) &&
       (!statusFilter.value || rowStatus(x) === statusFilter.value) &&
       (!filter.value ||
         (page.value === 1
@@ -563,7 +582,13 @@ const rows = computed<any[]>(() =>
             ? String(x.ProviderID || 0)
             : x.Kind) === filter.value) &&
       Object.values(x)
-        .concat(page.value === 3 ? providerName(x.ProviderID) : "")
+        .concat(
+          page.value === 3
+            ? providerName(x.ProviderID)
+            : page.value === 1
+              ? groupName(x.GroupID)
+              : "",
+        )
         .join(" ")
         .toLowerCase()
         .includes(query.value.toLowerCase()),
@@ -572,7 +597,9 @@ const rows = computed<any[]>(() =>
 const picked = computed(() =>
   selectable.value ? rows.value.filter((x) => selected.value.has(x.ID)) : [],
 );
-watch([query, filter, statusFilter, page, mode], () => selected.value.clear());
+watch([query, filter, groupFilter, statusFilter, page, mode], () =>
+  selected.value.clear(),
+);
 watch(picked, (items) => {
   if (items.length !== selected.value.size)
     selected.value = new Set(items.map((x) => x.ID));
@@ -755,6 +782,14 @@ onMounted(() => {
         <div class="row">
           <h2>{{ tabs[page] }}</h2>
           <span class="grow" />
+          <UserGroups
+            v-if="page === 1"
+            :groups="groups"
+            :users="users"
+            :request="api"
+            @refresh="refresh().catch((e) => toast(e.message))"
+            @filter="filterMembers"
+          />
           <button
             v-if="page === 1"
             :disabled="busy"
@@ -872,6 +907,17 @@ onMounted(() => {
           <div class="row">
             <Search /><input placeholder="搜索" v-model="query" />
             <select
+              v-if="page === 1"
+              v-model="groupFilter"
+              aria-label="按分组筛选"
+            >
+              <option value="">全部分组</option>
+              <option :value="0">未分组</option>
+              <option v-for="g in groups" :key="g.ID" :value="g.ID">
+                {{ g.Name }}
+              </option>
+            </select>
+            <select
               v-if="page === 3"
               v-model="filter"
               aria-label="按供应商筛选"
@@ -911,6 +957,7 @@ onMounted(() => {
             v-if="selectable"
             :key="page"
             :nodes-mode="page === 3"
+            :groups="groups"
             :selected="picked"
             :users="users"
             :nodes="nodes"
@@ -944,6 +991,7 @@ onMounted(() => {
                       1: [
                         '用户名',
                         '名称',
+                        '分组',
                         '状态',
                         '出口',
                         '连接',
@@ -998,6 +1046,9 @@ onMounted(() => {
                     </td>
                     <td class="display-name" :title="x.DisplayName">
                       {{ x.DisplayName || "—" }}
+                    </td>
+                    <td class="display-name" :title="groupName(x.GroupID)">
+                      {{ groupName(x.GroupID) }}
                     </td>
                     <td>
                       <span class="tag" :class="{ off: !count(x.ID) }">{{
@@ -1506,6 +1557,14 @@ onMounted(() => {
               "
             />
           </label>
+          <label v-if="panel === '用户'"
+            >用户分组<select v-model="form.GroupID">
+              <option :value="0">未分组</option>
+              <option v-for="g in groups" :key="g.ID" :value="g.ID">
+                {{ g.Name }}
+              </option>
+            </select></label
+          >
           <template v-if="panel === '节点'">
             <label
               >代理供应商<select v-model="form.ProviderID">

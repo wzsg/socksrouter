@@ -19,7 +19,12 @@ import (
 	"time"
 )
 
+type UserGroup struct {
+	ID   int
+	Name string
+}
 type User struct {
+	GroupID                            int
 	DisplayName                        string
 	UDPFallback                        bool
 	UDP                                bool
@@ -47,6 +52,7 @@ type Settings struct {
 }
 type Event struct{ Time, Kind, Message string }
 type Config struct {
+	Groups                     map[int]UserGroup
 	Admin, Hash                string
 	Next                       int
 	Users                      map[int]User
@@ -124,6 +130,9 @@ func openApp(dir string) *App {
 	if e != sql.ErrNoRows {
 		must(e)
 		must(json.Unmarshal(b, &a.Config))
+	}
+	if a.Groups == nil {
+		a.Groups = make(map[int]UserGroup)
 	}
 	if a.Settings.MaxUDP > a.pool.capacity() {
 		a.Settings.MaxUDP = a.pool.capacity()

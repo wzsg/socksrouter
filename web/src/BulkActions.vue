@@ -2,6 +2,7 @@
 import { computed, ref, onBeforeUnmount } from "vue";
 import {
   Activity,
+  FolderKanban,
   ArrowRightLeft,
   Building2,
   ChevronDown,
@@ -32,11 +33,13 @@ const props = defineProps<{
   users: Item[];
   nodes: Item[];
   providers: Item[];
+  groups: Item[];
   request: (action: string, data: any) => Promise<any>;
   busy: boolean;
 }>();
 const emit = defineEmits(["clear", "refresh", "toast", "credentials", "udp"]);
 const names: Record<string, string> = {
+  group: "设置分组",
   route: "切换出口",
   copy: "复制连接",
   enable: "启用",
@@ -52,6 +55,7 @@ const names: Record<string, string> = {
   export: "导出",
 };
 const icons: Record<string, typeof Activity> = {
+  group: FolderKanban,
   route: ArrowRightLeft,
   copy: Copy,
   enable: Power,
@@ -68,7 +72,7 @@ const icons: Record<string, typeof Activity> = {
 const primary = computed(() =>
   props.nodesMode
     ? ["test", "provider", "migrate"]
-    : ["route", "copy", "enable", "disable"],
+    : ["route", "group", "copy", "enable", "disable"],
 );
 const extra = computed(() =>
   props.nodesMode
@@ -321,6 +325,15 @@ async function submit() {
             }}
           </div>
         </template>
+        <label v-else-if="op === 'group'"
+          >用户分组<select v-model="target" required>
+            <option disabled :value="null">请选择分组</option>
+            <option :value="0">未分组</option>
+            <option v-for="g in groups" :key="g.ID" :value="g.ID">
+              {{ g.Name }}
+            </option>
+          </select></label
+        >
         <label v-else-if="op === 'provider'"
           >代理供应商<select v-model="target" required>
             <option disabled :value="null">请选择供应商</option>

@@ -126,7 +126,7 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		tcp, udp := a.today("TCP"), a.today("UDP")
-		ok(map[string]any{"today": Count{tcp.Up + udp.Up, tcp.Down + udp.Down}, "todayTCP": tcp, "todayUDP": udp, "udpInfo": a.udpInfo(), "capacity": a.pool.capacity(), "total": a.total, "admin": a.Admin, "users": a.Users, "nodes": a.Nodes, "providers": providers, "settings": a.Settings, "live": live, "events": a.Events, "started": a.started})
+		ok(map[string]any{"today": Count{tcp.Up + udp.Up, tcp.Down + udp.Down}, "todayTCP": tcp, "todayUDP": udp, "udpInfo": a.udpInfo(), "capacity": a.pool.capacity(), "total": a.total, "admin": a.Admin, "users": a.Users, "groups": a.Groups, "nodes": a.Nodes, "providers": providers, "settings": a.Settings, "live": live, "events": a.Events, "started": a.started})
 		return
 	case "credentials":
 		u, found := a.Users[q.ID]
@@ -190,6 +190,40 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 	disconnect := 0
 	var created []generatedUser
 	switch action {
+	case "group", "deleteGroup":
+		old, exists := a.Groups[q.ID]
+		if !exists && (q.ID != 0 || action == "deleteGroup") {
+			fail("分组不存在，请刷新后重试")
+			return
+		}
+		if action == "deleteGroup" {
+			for id, u := range a.Users {
+				if u.GroupID == q.ID {
+					u.GroupID = 0
+					a.Users[id] = u
+				}
+			}
+			delete(a.Groups, q.ID)
+			msg = "删除用户分组 " + old.Name
+			break
+		}
+		name := strings.TrimSpace(q.Name)
+		if !validName(name) || name == "未分组" || name == "全部分组" {
+			fail("请输入有效分组名称，最多 100 字节，不能使用未分组或全部分组")
+			return
+		}
+		for id, g := range a.Groups {
+			if id != q.ID && strings.EqualFold(g.Name, name) {
+				fail("分组名称已存在")
+				return
+			}
+		}
+		if !exists {
+			a.Next++
+			q.ID = a.Next
+		}
+		a.Groups[q.ID] = UserGroup{ID: q.ID, Name: name}
+		msg = "保存用户分组 " + name
 	case "setup", "password":
 		if action == "setup" && a.Admin != "" {
 			fail("已经完成初始化")
@@ -234,6 +268,10 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 		msg = "更新代理设置"
 	case "user", "batchUsers":
 		u := q.User
+		if u.GroupID != 0 && a.Groups[u.GroupID].ID == 0 {
+			fail("用户分组不存在，请重新选择")
+			return
+		}
 		u.DisplayName = strings.TrimSpace(u.DisplayName)
 		if strings.ContainsAny(u.DisplayName, "\r\n\x00") {
 			fail("名称不能包含换行或空字符")

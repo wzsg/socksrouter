@@ -18,6 +18,7 @@ type BulkRequest struct {
 }
 
 var bulkLabels = map[string]string{
+	"group":  "设置分组",
 	"enable": "启用", "disable": "禁用", "udpOn": "开启 UDP", "udpOff": "关闭 UDP", "delete": "删除",
 	"route": "切换出口", "reset": "重置额度", "kick": "强制下线", "expiry": "调整有效期",
 	"migrate": "迁移关联用户", "provider": "设置供应商",
@@ -61,6 +62,10 @@ func (a *App) bulk(nodes bool, b BulkRequest) (any, error) {
 		}
 		if *b.Target != 0 && (!a.Nodes[*b.Target].Enabled || nodes && selected[*b.Target]) {
 			return nil, errors.New("请选择已启用且不在迁移来源中的目标节点")
+		}
+	case "group":
+		if nodes || b.Target == nil || *b.Target != 0 && a.Groups[*b.Target].ID == 0 {
+			return nil, errors.New("请选择有效的用户分组")
 		}
 	case "provider":
 		if !nodes || b.Target == nil || !a.providerExists(*b.Target) {
@@ -149,6 +154,8 @@ func (a *App) bulk(nodes bool, b BulkRequest) (any, error) {
 			continue
 		}
 		switch op {
+		case "group":
+			u.GroupID = *b.Target
 		case "route", "migrate":
 			if u.Node != *b.Target {
 				disconnect[id] = b.Disconnect == nil || *b.Disconnect
