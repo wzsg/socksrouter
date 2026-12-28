@@ -168,6 +168,7 @@ function toast(s: string) {
 function screen(s: string) {
   batch.value = false;
   credentials.value = null;
+  generated.value = null;
   mode.value = s;
   const path = paths[page.value];
   const authPath =
@@ -332,6 +333,7 @@ function go(i: number, push = true) {
   panel.value = "";
   batch.value = false;
   credentials.value = null;
+  generated.value = null;
   pass.value = repeat.value = old.value = "";
 
   page.value = i;
@@ -383,7 +385,40 @@ async function copyConnection(id: number, view = false) {
     window.prompt("浏览器未允许自动复制，请手动复制以下连接（含密码）", uri);
   }
 }
-function open(type: string, row: any = {}) {
+const multiple = ref(false),
+  quantity = ref(10),
+  resultFormat = ref("uri");
+type BatchResult = {
+  users: { Name: string; Password: string }[];
+  endpoint: string;
+};
+const generated = ref<BatchResult | null>(null);
+const batchText = computed(() => {
+  const data = generated.value;
+  if (!data) return "";
+  const address = data.endpoint || location.hostname + ":1080";
+  return data.users
+    .map((u) => {
+      const pair = u.Name + ":" + u.Password;
+      if (resultFormat.value === "pair") return pair;
+      if (resultFormat.value === "host") return address + ":" + pair;
+      return "socks5://" + pair + "@" + address;
+    })
+    .join("\n");
+});
+const output = ref<HTMLTextAreaElement>();
+async function copyBatch() {
+  try {
+    await navigator.clipboard.writeText(batchText.value);
+    toast("已复制全部 " + generated.value?.users.length + " 条记录");
+  } catch {
+    output.value?.select();
+    toast("请手动复制已选中的内容");
+  }
+}
+function open(type: string, row: any = {}, bulk = false) {
+  multiple.value = bulk;
+  quantity.value = 10;
   panel.value = type;
   revealPassword.value = false;
   form.value = {
@@ -465,6 +500,20 @@ async function save() {
   }
   const user = panel.value === "用户";
   form.value.Limit = Math.round(limit.value * 1073741824);
+  if (user && multiple.value && !form.value.ID) {
+    const data = await api("batchUsers", {
+      Count: quantity.value,
+      User: form.value,
+    });
+    panel.value = "";
+    pass.value = "";
+    if (mode.value === "app" && page.value === 1) {
+      resultFormat.value = "uri";
+      generated.value = data;
+    }
+    await refresh();
+    return;
+  }
   await change(user ? "user" : "node", {
     [user ? "User" : "Node"]: form.value,
     Password: pass.value,
@@ -656,6 +705,13 @@ onMounted(() => {
         <div class="row">
           <h2>{{ tabs[page] }}</h2>
           <span class="grow" />
+          <button
+            v-if="page === 1"
+            :disabled="busy"
+            @click="open('用户', {}, true)"
+          >
+            <ListPlus />批量新增
+          </button>
           <button v-if="page === 3" @click="batch = true" :disabled="busy">
             <ListPlus />批量新增
           </button>
@@ -1192,6 +1248,44 @@ onMounted(() => {
         </button>
       </section>
     </div>
+    <div v-if="generated" class="overlay" @keydown.esc="generated = null">
+      <section
+        class="drawer batch-result"
+        role="dialog"
+        aria-label="批量新增结果"
+      >
+        <div class="row">
+          <h3>已新增 {{ generated.users.length }} 个用户</h3>
+          <span class="grow" /><button
+            aria-label="关闭"
+            @click="generated = null"
+          >
+            <X />
+          </button>
+        </div>
+        <label
+          >复制格式<select v-model="resultFormat">
+            <option value="uri">SOCKS5 连接</option>
+            <option value="host">主机:端口:用户名:密码</option>
+            <option value="pair">用户名:密码</option>
+          </select></label
+        >
+        <textarea
+          aria-label="批量账号信息"
+          ref="output"
+          readonly
+          spellcheck="false"
+          :value="batchText"
+        ></textarea>
+        <small
+          >内容包含明文密码，请妥善保管。关闭后可以在用户列表逐个查看。</small
+        >
+        <div class="row">
+          <button class="primary" @click="copyBatch"><Copy />复制全部</button
+          ><button @click="generated = null">完成</button>
+        </div>
+      </section>
+    </div>
     <BatchNodes
       v-if="batch"
       :request="api"
@@ -1204,7 +1298,9 @@ onMounted(() => {
         <div class="row">
           <h3>
             {{
-              panel === "修改密码" ? panel : (form.ID ? "编辑" : "新增") + panel
+              panel === "修改密码"
+                ? panel
+                : (form.ID ? "编辑" : multiple ? "批量新增" : "新增") + panel
             }}
           </h3>
           <span class="grow" /><button
@@ -1231,15 +1327,48 @@ onMounted(() => {
               v-model="repeat" /></label
         ></template>
         <template v-else>
+          <template v-if="panel === '用户' && !form.ID">
+            <div class="user-mode">
+              <button
+                type="button"
+                :aria-pressed="!multiple"
+                @click="multiple = false"
+              >
+                单个新增
+              </button>
+              <button
+                type="button"
+                :aria-pressed="multiple"
+                @click="multiple = true"
+              >
+                批量新增
+              </button>
+            </div>
+            <template v-if="multiple">
+              <label
+                >新增数量<input
+                  type="number"
+                  v-model="quantity"
+                  required
+                  min="1"
+                  max="500"
+                  step="1"
+              /></label>
+              <small
+                >每次 1–500 个。自动生成不同的用户名和 24
+                位随机密码。以下设置分别应用到每个用户，额度独立计算。</small
+              >
+            </template>
+          </template>
           <button
-            v-if="panel === '用户' && !form.ID"
+            v-if="panel === '用户' && !form.ID && !multiple"
             class="generate"
             type="button"
             @click="generateUser"
           >
             <Shuffle />随机生成用户名和密码
           </button>
-          <label
+          <label v-if="!multiple"
             >{{ panel === "用户" ? "用户名" : "节点名称"
             }}<input required v-model.trim="form.Name"
           /></label>
@@ -1292,7 +1421,7 @@ onMounted(() => {
               >认证用户名（留空关闭认证）<input v-model="form.Login"
             /></label>
           </template>
-          <label
+          <label v-if="!multiple"
             >密码{{ form.ID ? "（留空保持原密码）" : "" }}
             <div class="field">
               <input
@@ -1396,11 +1525,15 @@ onMounted(() => {
         >
         <button class="primary" :disabled="busy">
           {{
-            panel === "节点" && !form.ID
+            multiple
               ? busy
-                ? "正在检测出口…"
-                : "检测并保存"
-              : "保存"
+                ? "正在创建…"
+                : "批量创建用户"
+              : panel === "节点" && !form.ID
+                ? busy
+                  ? "正在检测出口…"
+                  : "检测并保存"
+                : "保存"
           }}
         </button>
       </form>

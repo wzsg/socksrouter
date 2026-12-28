@@ -11,6 +11,7 @@ import (
 )
 
 type Input struct {
+	Count               int
 	Provider            Provider
 	Line                string
 	Name, Password, Old string
@@ -178,6 +179,7 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 	before, _ := json.Marshal(a.Config)
 	msg := ""
 	disconnect := 0
+	var created []generatedUser
 	switch action {
 	case "setup", "password":
 		if action == "setup" && a.Admin != "" {
@@ -221,10 +223,19 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 		}
 		a.Settings = s
 		msg = "更新代理设置"
-	case "user":
+	case "user", "batchUsers":
 		u := q.User
+		batch := action == "batchUsers"
+		if batch && (q.Count < 1 || q.Count > 500 || u.ID != 0) {
+			fail("批量新增数量须为 1 至 500 的整数")
+			return
+		}
 		old, exists := a.Users[u.ID]
-		if u.MaxUDP < 0 || u.MaxUDP > 10000 || !validName(u.Name) || (!exists && (q.Password == "" || u.ID != 0)) || len(q.Password) > 255 || u.Max < 0 || u.Limit < 0 || u.Cycle != "" && u.Cycle != "day" && u.Cycle != "month" {
+		if !batch && (!validName(u.Name) || (!exists && (q.Password == "" || u.ID != 0)) || len(q.Password) > 255) {
+			fail("请检查用户信息和密码长度")
+			return
+		}
+		if u.MaxUDP < 0 || u.MaxUDP > 10000 || u.Max < 0 || u.Limit < 0 || u.Cycle != "" && u.Cycle != "day" && u.Cycle != "month" {
 			fail("请检查用户信息和密码长度")
 			return
 		}
@@ -234,22 +245,27 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if u.Node != 0 && a.Nodes[u.Node].ID == 0 {
+			fail("节点不存在")
+			return
+		}
+		if !u.UDP || u.Node == 0 || !a.Settings.AllowUDPFallback || !a.Nodes[u.Node].UDP {
+			u.UDPFallback = false
+		}
+		if batch {
+			created = a.generateUsers(u, q.Count)
+			msg = fmt.Sprintf("批量新增 %d 个用户", len(created))
+			break
+		}
 		for _, other := range a.Users {
 			if other.ID != u.ID && other.Name == u.Name {
 				fail("用户名重复")
 				return
 			}
 		}
-		if u.Node != 0 && a.Nodes[u.Node].ID == 0 {
-			fail("节点不存在")
-			return
-		}
 		if !exists {
 			a.Next++
 			u.ID = a.Next
-		}
-		if !u.UDP || u.Node == 0 || !a.Settings.AllowUDPFallback || !a.Nodes[u.Node].UDP {
-			u.UDPFallback = false
 		}
 		u.Used = old.Used
 		u.Period = period(u.Cycle)
@@ -363,6 +379,10 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 	}
 	if action == "password" {
 		clear(a.sessions)
+	}
+	if created != nil {
+		ok(map[string]any{"users": created, "endpoint": env("PUBLIC_SOCKS_ENDPOINT", "")})
+		return
 	}
 	if nodeAction {
 		ok(q.Node)
