@@ -520,3 +520,8 @@ tr.picked {
   height: 100%;
   border-radius: 3px;
 }
+.display-name {
+  max-width: 12em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

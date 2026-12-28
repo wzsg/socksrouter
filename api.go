@@ -234,6 +234,11 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 		msg = "更新代理设置"
 	case "user", "batchUsers":
 		u := q.User
+		u.DisplayName = strings.TrimSpace(u.DisplayName)
+		if strings.ContainsAny(u.DisplayName, "\r\n\x00") {
+			fail("名称不能包含换行或空字符")
+			return
+		}
 		batch := action == "batchUsers"
 		if batch && (q.Count < 1 || q.Count > 500 || u.ID != 0) {
 			fail("批量新增数量须为 1 至 500 的整数")

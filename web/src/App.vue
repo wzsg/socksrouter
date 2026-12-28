@@ -943,6 +943,7 @@ onMounted(() => {
                     v-for="h in {
                       1: [
                         '用户名',
+                        '名称',
                         '状态',
                         '出口',
                         '连接',
@@ -994,6 +995,9 @@ onMounted(() => {
                   <template v-if="page === 1"
                     ><td>
                       <b>{{ x.Name }}</b><small>{{ x.Note }}</small>
+                    </td>
+                    <td class="display-name" :title="x.DisplayName">
+                      {{ x.DisplayName || "—" }}
                     </td>
                     <td>
                       <span class="tag" :class="{ off: !count(x.ID) }">{{
@@ -1493,6 +1497,15 @@ onMounted(() => {
             >{{ panel === "用户" ? "用户名" : "节点名称"
             }}<input required v-model.trim="form.Name"
           /></label>
+          <label v-if="panel === '用户'">
+            名称（可选）
+            <input
+              v-model.trim="form.DisplayName"
+              :placeholder="
+                multiple ? '本批用户共用的名称' : '便于识别，不用于登录'
+              "
+            />
+          </label>
           <template v-if="panel === '节点'">
             <label
               >代理供应商<select v-model="form.ProviderID">

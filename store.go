@@ -20,6 +20,7 @@ import (
 )
 
 type User struct {
+	DisplayName                        string
 	UDPFallback                        bool
 	UDP                                bool
 	MaxUDP                             int

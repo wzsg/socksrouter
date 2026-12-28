@@ -20,6 +20,7 @@ import {
 type Item = {
   ID: number;
   Name: string;
+  DisplayName?: string;
   Node?: number;
   Protocol?: string;
   Enabled?: boolean;
@@ -272,7 +273,10 @@ async function submit() {
     </p>
     <div class="summary">
       <div v-for="item in chosen" :key="item.ID">
-        {{ item.Name
+        {{
+          item.DisplayName
+            ? item.DisplayName + "（" + item.Name + "）"
+            : item.Name
         }}<span
           v-if="nodesMode"
           class="tag"
