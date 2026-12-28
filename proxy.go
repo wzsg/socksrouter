@@ -24,6 +24,7 @@ func usable(u User) bool {
 func (a *App) kick(uid, id int) {
 	for _, c := range a.live {
 		if (uid == 0 || uid == c.UID) && (id == 0 || id == c.ID) {
+			c.stopped = true
 			c.client.Close()
 			if c.remote != nil {
 				c.remote.Close()
@@ -100,12 +101,13 @@ func (a *App) authenticate(c net.Conn, ip string) (int, string) {
 	c.Write([]byte{1, 0})
 	return id, credential
 }
-func address(c net.Conn) (string, byte) {
+func requestAddress(c net.Conn, cmd *byte) (string, byte) {
 	var h [4]byte
 	if _, e := io.ReadFull(c, h[:]); e != nil || h[0] != 5 || h[2] != 0 {
 		return "", 1
 	}
-	if h[1] != 1 {
+	*cmd = h[1]
+	if h[1] != 1 && h[1] != 3 {
 		return "", 7
 	}
 	var host string
@@ -128,7 +130,7 @@ func address(c net.Conn) (string, byte) {
 		return "", 1
 	}
 	port := binary.BigEndian.Uint16(h[:2])
-	if port == 0 {
+	if port == 0 && *cmd == 1 {
 		return "", 2
 	}
 	return net.JoinHostPort(host, strconv.Itoa(int(port))), 0
@@ -254,12 +256,23 @@ func (a *App) serve(c net.Conn) {
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(15 * time.Second))
 	ip, _, _ := net.SplitHostPort(c.RemoteAddr().String())
+	if a.pool.Trusted != "" {
+		if ip != a.pool.Trusted {
+			return
+		}
+		src, err := proxySource(c)
+		if err != nil {
+			return
+		}
+		ip = src.String()
+	}
 	uid, credential := a.authenticate(c, ip)
 	if uid == 0 {
 		return
 	}
 	reply := func(code byte) { c.Write([]byte{5, code, 0, 1, 0, 0, 0, 0, 0, 0}) }
-	target, code := address(c)
+	var cmd byte
+	target, code := requestAddress(c, &cmd)
 	if code != 0 {
 		reply(code)
 		return
@@ -269,13 +282,28 @@ func (a *App) serve(c net.Conn) {
 	n := a.Nodes[u.Node]
 	pw, e := a.secret(u.Node)
 	s := a.Settings
+	proto := "TCP"
+	if cmd == 3 {
+		proto = "UDP"
+	}
+	udpCount := 0
 	total := 0
 	for _, v := range a.live {
-		if v.UID == uid {
+		if v.Protocol == "UDP" {
+			udpCount++
+		}
+		if v.UID == uid && v.Protocol == proto {
 			total++
 		}
 	}
-	if !usable(u) || credential != a.storedCredential(uid) || e != nil || u.Node != 0 && n.ID == 0 || u.Max > 0 && total >= u.Max || len(a.live) >= s.Max {
+	if cmd == 3 {
+		if !s.UDP || !u.UDP || u.Node != 0 && (!n.UDP || !n.Enabled || n.Protocol != "SOCKS5") || udpCount >= s.MaxUDP || total >= udpLimit(u, s) {
+			a.Unlock()
+			reply(2)
+			return
+		}
+	}
+	if !usable(u) || credential != a.storedCredential(uid) || e != nil || u.Node != 0 && n.ID == 0 || cmd == 1 && u.Max > 0 && total >= u.Max || len(a.live) >= s.Max {
 		a.Unlock()
 		reply(2)
 		return
@@ -285,17 +313,21 @@ func (a *App) serve(c net.Conn) {
 	if u.Node == 0 {
 		name = "本机直连"
 	}
-	v := &Conn{ID: a.seq, UID: uid, NodeID: u.Node, User: u.Name, Exit: name, Source: ip, Target: target, Start: time.Now(), client: c}
+	v := &Conn{Protocol: proto, ID: a.seq, UID: uid, NodeID: u.Node, User: u.Name, Exit: name, Source: ip, Target: target, Start: time.Now(), client: c}
 	a.live[v.ID] = v
 	a.Unlock()
 	defer func() {
 		a.Lock()
 		delete(a.live, v.ID)
 		if s.LogTargets {
-			a.event("连接", u.Name+" → "+target+" · "+name)
+			a.event("连接", u.Name+" · "+proto+" → "+v.Target+" · "+v.Exit)
 		}
 		a.Unlock()
 	}()
+	if cmd == 3 {
+		a.associate(v, n, pw, s, reply)
+		return
+	}
 	remote, e := dial(n, pw, target, s.Timeout)
 	if e != nil {
 		reply(5)
@@ -338,18 +370,7 @@ func (a *App) serve(c net.Conn) {
 					user.Used -= int64(size - wrote)
 					a.Users[uid] = user
 				}
-				k := Key{time.Now().Unix() / 3600, u.Name, name}
-				b := a.pending[k]
-				if up {
-					b.Up += int64(wrote)
-					v.Up += int64(wrote)
-					a.total.Up += int64(wrote)
-				} else {
-					b.Down += int64(wrote)
-					v.Down += int64(wrote)
-					a.total.Down += int64(wrote)
-				}
-				a.pending[k] = b
+				a.account(v, up, wrote)
 				if !usable(user) {
 					a.kick(uid, 0)
 				}
@@ -378,4 +399,21 @@ func (a *App) serve(c net.Conn) {
 		remote.Close()
 	}
 	<-done
+}
+
+// Caller holds the state lock. Account once, at the client payload boundary.
+func (a *App) account(v *Conn, up bool, size int) {
+	k := Key{v.Protocol, time.Now().Unix() / 3600, v.User, v.Exit}
+	b := a.pending[k]
+	n := int64(size)
+	if up {
+		b.Up += n
+		v.Up += n
+		a.total.Up += n
+	} else {
+		b.Down += n
+		v.Down += n
+		a.total.Down += n
+	}
+	a.pending[k] = b
 }

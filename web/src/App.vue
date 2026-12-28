@@ -66,11 +66,34 @@ const state = ref<any>({ users: {}, nodes: {}, live: [], events: [] }),
   form = ref<any>({}),
   cfg = ref<any>({}),
   history = ref<any[]>([]),
+  udpResults = ref<Record<string, string>>({}),
   results = ref<Record<string, string>>({}),
   limit = ref(0);
 const users = computed<any[]>(() => Object.values(state.value.users)),
   nodes = computed<any[]>(() => Object.values(state.value.nodes)),
   live = computed<any[]>(() => state.value.live);
+const udpCount = computed(
+  () => live.value.filter((c) => c.Protocol === "UDP").length,
+);
+const udpStatus = (u: any) =>
+  !state.value.settings?.UDP
+    ? "全局已关闭"
+    : !u.UDP
+      ? "未开启"
+      : u.Node &&
+          (!state.value.nodes[u.Node]?.UDP ||
+            !state.value.nodes[u.Node]?.Enabled)
+        ? "节点不可用"
+        : "已开启";
+async function probeUDP(id: number) {
+  udpResults.value[id] = "检测中";
+  try {
+    udpResults.value[id] = await api("testUDP", { ID: id });
+  } catch (e: any) {
+    udpResults.value[id] = "异常";
+    throw e;
+  }
+}
 const online = computed(() => new Set(live.value.map((c) => c.UID)).size);
 const count = (id: number) => live.value.filter((c) => c.UID === id).length;
 const route = (u: any) =>
@@ -210,7 +233,15 @@ function group(key: string) {
   const map = new Map();
   for (const row of history.value) {
     const k = key === "date" ? date(row.Hour * 3600000) : row[key];
-    const x = map.get(k) || { name: k, Up: 0, Down: 0 };
+    const x = map.get(k) || {
+      name: k,
+      Up: 0,
+      Down: 0,
+      TCP: { Up: 0, Down: 0 },
+      UDP: { Up: 0, Down: 0 },
+    };
+    x[row.Protocol].Up += row.Up;
+    x[row.Protocol].Down += row.Down;
     x.Up += row.Up;
     x.Down += row.Down;
     map.set(k, x);
@@ -311,6 +342,10 @@ function open(type: string, row: any = {}) {
   form.value = {
     Enabled: true,
     Max: 100,
+    UDP: type === "用户" && state.value.settings.DefaultUDP,
+    MaxUDP: 0,
+    RelayMode: "",
+    RelayHost: "",
     Node: 0,
     Cycle: "",
     Protocol: "SOCKS5",
@@ -324,6 +359,10 @@ function open(type: string, row: any = {}) {
 async function change(action: string, data = {}, ask = "") {
   if (ask && !confirm(ask)) return;
   await api(action, data);
+  if (action === "node") {
+    delete results.value[form.value.ID];
+    delete udpResults.value[form.value.ID];
+  }
   panel.value = "";
   pass.value = "";
   toast("已保存");
@@ -361,7 +400,11 @@ const rows = computed(() =>
 const cards = computed(() => [
   ["用户总数", users.value.length, Users],
   ["在线用户", online.value, Activity],
-  ["活跃连接", live.value.length, Waypoints],
+  [
+    "TCP 连接 / UDP 会话",
+    live.value.length - udpCount.value + " / " + udpCount.value,
+    Waypoints,
+  ],
   ["启用节点", nodes.value.filter((n) => n.Enabled).length, Server],
 ]);
 onMounted(() => {
@@ -431,7 +474,7 @@ onMounted(() => {
         />
         <rect x="225" y="95" width="90" height="90" rx="23" fill="#576df1" />
         <Boxes x="241" y="111" :size="58" color="white" /></svg
-      ><small>SOCKSROUTER &nbsp; / &nbsp; V1.0</small>
+      ><small>SOCKSROUTER &nbsp; / &nbsp; V1.1</small>
     </section>
     <main>
       <form v-if="mode" @submit.prevent="run(login)">
@@ -492,7 +535,7 @@ onMounted(() => {
       >
         <component :is="icons[i]" />{{ tab }}
       </button>
-      <footer>SOCKSROUTER &nbsp; V1.0</footer>
+      <footer>SOCKSROUTER &nbsp; V1.1</footer>
     </aside>
     <main>
       <header>
@@ -555,6 +598,17 @@ onMounted(() => {
               {{ fmt(summary.Up + summary.Down) }}</small
             >
           </div>
+          <div class="row" v-if="!page && state.todayUDP">
+            <small
+              >今日 TCP　{{
+                fmt(state.todayTCP.Up + state.todayTCP.Down)
+              }}</small
+            ><small
+              >今日 UDP　{{
+                fmt(state.todayUDP.Up + state.todayUDP.Down)
+              }}</small
+            >
+          </div>
           <div ref="chartEl" style="height: 260px"></div>
         </section>
         <div v-if="page === 0 || page === 4" class="two">
@@ -581,16 +635,17 @@ onMounted(() => {
               <thead>
                 <tr>
                   <th>名称</th>
-                  <th>上传</th>
-                  <th>下载</th>
+                  <th>TCP 上传 / 下载</th>
+                  <th>UDP 上传 / 下载</th>
                   <th>合计</th>
                 </tr>
               </thead>
               <tbody>
                 <tr v-for="x in group(i ? 'Node' : 'User')">
                   <td>{{ x.name }}</td>
-                  <td>{{ fmt(x.Up) }}</td>
-                  <td>{{ fmt(x.Down) }}</td>
+                  <td v-for="p in [x.TCP, x.UDP]">
+                    {{ fmt(p.Up) }} / {{ fmt(p.Down) }}
+                  </td>
                   <td>{{ fmt(x.Up + x.Down) }}</td>
                 </tr>
               </tbody>
@@ -673,7 +728,9 @@ onMounted(() => {
                               : "离线"
                     }}</span>
                   </td>
-                  <td>{{ route(x) }}</td>
+                  <td>
+                    {{ route(x) }}<small>UDP · {{ udpStatus(x) }}</small>
+                  </td>
                   <td>{{ count(x.ID) }}</td>
                   <td>
                     {{ fmt(x.Used) }} / {{ x.Limit ? fmt(x.Limit) : "不限" }}
@@ -739,10 +796,39 @@ onMounted(() => {
                   </td></template
                 >
                 <template v-if="page === 2"
-                  ><td>{{ x.User }}</td>
-                  <td>{{ x.Source }}</td>
-                  <td>{{ x.Exit }}</td>
-                  <td>{{ x.Target }}</td>
+                  ><td>
+                    {{ x.User }}<small>{{ x.Protocol }}</small>
+                  </td>
+                  <td>
+                    {{ x.Source
+                    }}<small v-if="x.ClientPort"
+                      >源端口 {{ x.ClientPort }}</small
+                    >
+                  </td>
+                  <td>
+                    {{ x.Exit
+                    }}<small class="red" v-if="x.Fallback">上游故障回退</small>
+                  </td>
+                  <td>
+                    <template v-if="x.Protocol === 'UDP'"
+                      ><details>
+                        <summary>UDP · 中继端口 {{ x.RelayPort }}</summary>
+                        <small
+                          >上传 {{ x.PacketsUp }} 包 · 下载
+                          {{ x.PacketsDown }} 包 · 丢弃
+                          {{ x.Dropped }} 包</small
+                        >
+                        <small
+                          >最近活动
+                          {{
+                            new Date(x.LastActive).toLocaleTimeString()
+                          }}</small
+                        >
+                        <small v-for="dest in x.Recent">{{ dest }}</small>
+                      </details></template
+                    >
+                    <template v-else>{{ x.Target }}</template>
+                  </td>
                   <td>{{ fmt(x.Up) }} / {{ fmt(x.Down) }}</td>
                   <td>{{ duration(x.Start) }}</td>
                   <td>
@@ -758,11 +844,19 @@ onMounted(() => {
                 >
                 <template v-if="page === 3"
                   ><td>{{ x.Name }} {{ x.Enabled ? "" : "（禁用）" }}</td>
-                  <td>{{ x.Protocol }}</td>
+                  <td>
+                    {{ x.Protocol }}
+                    <small>{{ x.UDP ? "支持 UDP" : "仅 TCP" }}</small>
+                  </td>
                   <td>{{ x.Host }}:{{ x.Port }}</td>
                   <td>{{ users.filter((u) => u.Node === x.ID).length }}</td>
                   <td>{{ live.filter((c) => c.NodeID === x.ID).length }}</td>
-                  <td>{{ results[x.ID] || "未检测" }}</td>
+                  <td>
+                    TCP · {{ results[x.ID] || "未检测"
+                    }}<small v-if="x.UDP"
+                      >UDP · {{ udpResults[x.ID] || "未检测" }}</small
+                    >
+                  </td>
                   <td>
                     <button class="link" @click="open('节点', x)">编辑</button
                     ><button
@@ -780,7 +874,15 @@ onMounted(() => {
                         })
                       "
                     >
-                      检测</button
+                      测试 TCP</button
+                    ><button
+                      v-if="x.UDP"
+                      class="link"
+                      :disabled="busy"
+                      title="经上游向 1.1.1.1 查询 example.com"
+                      @click="run(() => probeUDP(x.ID))"
+                    >
+                      测试 UDP</button
                     ><button
                       class="link red"
                       @click="
@@ -840,6 +942,67 @@ onMounted(() => {
               <label
                 ><input type="checkbox" v-model="cfg.LogTargets" />
                 记录目标地址（仅新连接）</label
+              >
+              <hr />
+              <h3>UDP 代理</h3>
+              <small
+                >{{ state.udpInfo }} · {{ state.capacity }} 个中继端口</small
+              >
+              <label
+                ><input type="checkbox" v-model="cfg.UDP" /> 启用 UDP
+                代理</label
+              >
+              <label
+                ><input type="checkbox" v-model="cfg.DefaultUDP" />
+                新用户默认允许 UDP</label
+              >
+              <label
+                ><input type="checkbox" v-model="cfg.AllowUDPFallback" />
+                允许为用户单独开启 UDP 直连回退</label
+              >
+              <small>关闭会清除所有用户的回退授权，默认关闭。</small>
+              <label
+                >全局 UDP 会话上限<input
+                  type="number"
+                  min="1"
+                  :max="state.capacity"
+                  required
+                  v-model="cfg.MaxUDP"
+              /></label>
+              <label
+                >单用户默认 UDP 会话上限<input
+                  type="number"
+                  min="1"
+                  max="10000"
+                  required
+                  v-model="cfg.UserUDP"
+              /></label>
+              <label
+                >UDP 空闲超时（秒）<input
+                  type="number"
+                  min="5"
+                  max="86400"
+                  required
+                  v-model="cfg.UDPIdle"
+              /></label>
+              <label
+                >UDP 检测超时（秒）<input
+                  type="number"
+                  min="1"
+                  max="60"
+                  required
+                  v-model="cfg.UDPTest"
+              /></label>
+              <label
+                >每用户每秒收发包数上限<input
+                  type="number"
+                  min="1"
+                  max="1000000"
+                  required
+                  v-model="cfg.PPS"
+              /></label>
+              <small
+                >端口池与公告地址由部署配置指定。上游握手使用连接超时。</small
               ><button class="primary">保存设置</button>
             </form>
           </section>
@@ -928,7 +1091,25 @@ onMounted(() => {
                 <option value="HTTP">HTTP CONNECT</option>
               </select></label
             >
-            <label
+            <label v-if="form.Protocol === 'SOCKS5'"
+              ><input type="checkbox" v-model="form.UDP" /> 支持 UDP</label
+            >
+            <small v-else>HTTP CONNECT 仅支持 TCP。</small>
+            <template v-if="form.Protocol === 'SOCKS5' && form.UDP">
+              <label
+                >UDP 中继地址<select v-model="form.RelayMode">
+                  <option value="">自动识别</option>
+                  <option value="peer">使用上游服务器 IP</option>
+                  <option value="manual">手动指定地址</option>
+                </select></label
+              >
+              <label v-if="form.RelayMode === 'manual'"
+                >中继主机<input
+                  v-model.trim="form.RelayHost"
+                  required
+                  placeholder="域名或 IP，端口由上游返回"
+              /></label> </template
+            ><label
               >服务器地址<input
                 required
                 v-model.trim="form.Host"
@@ -978,7 +1159,32 @@ onMounted(() => {
                 </option>
               </select></label
             >
-            <small>上游不可用时拒绝连接。切换出口默认仅影响新连接。</small>
+            <small>切换出口默认仅影响新连接。上游故障默认拒绝转发。</small>
+            <label><input type="checkbox" v-model="form.UDP" /> 允许 UDP</label>
+            <small v-if="form.UDP && udpStatus(form) !== '已开启'" class="red"
+              >UDP {{ udpStatus(form) }}，当前只允许 TCP。</small
+            >
+            <label
+              v-if="
+                form.UDP &&
+                form.Node &&
+                state.settings.AllowUDPFallback &&
+                state.nodes[form.Node]?.UDP
+              "
+              ><input type="checkbox" v-model="form.UDPFallback" /> UDP
+              上游握手失败时允许本机直连
+              <small class="red" v-if="form.UDPFallback"
+                >此用户的 UDP 流量可能暴露本机出口 IP。</small
+              ></label
+            >
+            <label v-if="form.UDP"
+              >UDP 会话上限（0 继承系统设置）<input
+                type="number"
+                min="0"
+                max="10000"
+                required
+                v-model="form.MaxUDP"
+            /></label>
             <label v-if="form.ID"
               ><input type="checkbox" v-model="disconnect" />
               保存时断开现有连接</label
@@ -999,7 +1205,7 @@ onMounted(() => {
               </select></label
             >
             <label
-              >最大连接数（0 不限）<input
+              >最大 TCP 连接数（0 不限）<input
                 required
                 type="number"
                 min="0"

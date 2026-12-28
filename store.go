@@ -20,19 +20,27 @@ import (
 )
 
 type User struct {
+	UDPFallback                        bool
+	UDP                                bool
+	MaxUDP                             int
 	ID, Node, Max                      int
 	Name, Note, Expires, Cycle, Period string
 	Enabled                            bool
 	Limit, Used                        int64
 }
 type Node struct {
+	UDP                         bool
+	RelayMode, RelayHost        string
 	ID, Port                    int
 	Name, Host, Protocol, Login string
 	Enabled, HasPassword        bool
 }
 type Settings struct {
-	Timeout, Idle, Max int
-	LogTargets         bool
+	AllowUDPFallback                       bool
+	UDP, DefaultUDP                        bool
+	MaxUDP, UserUDP, UDPIdle, PPS, UDPTest int
+	Timeout, Idle, Max                     int
+	LogTargets                             bool
 }
 type Event struct{ Time, Kind, Message string }
 type Config struct {
@@ -45,6 +53,7 @@ type Config struct {
 	Events                     []Event
 }
 type Key struct {
+	Protocol   string
 	Hour       int64
 	User, Node string
 }
@@ -54,13 +63,22 @@ type Bucket struct {
 	Count
 }
 type Conn struct {
-	ID, UID, NodeID            int
-	User, Exit, Source, Target string
-	Start                      time.Time
+	Fallback                        bool
+	Protocol                        string
+	RelayPort, ClientPort           int
+	LastActive                      time.Time
+	PacketsUp, PacketsDown, Dropped int64
+	Recent                          []string
+	stopped                         bool
+	ID, UID, NodeID                 int
+	User, Exit, Source, Target      string
+	Start                           time.Time
 	Count
 	client, remote net.Conn
 }
 type App struct {
+	pool  udpPool
+	rates map[int]packetRate
 	sync.Mutex
 	Config
 	db       *sql.DB
@@ -86,15 +104,19 @@ func openApp(dir string) *App {
 	db.SetMaxOpenConns(1)
 	_, e = db.Exec(`PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=WAL;
  CREATE TABLE IF NOT EXISTS config(id INTEGER PRIMARY KEY CHECK(id=1), body BLOB NOT NULL);
+ CREATE TABLE IF NOT EXISTS udp_traffic(hour INTEGER,user TEXT,node TEXT,up INTEGER,down INTEGER,PRIMARY KEY(hour,user,node));
  CREATE TABLE IF NOT EXISTS traffic(hour INTEGER,user TEXT,node TEXT,up INTEGER,down INTEGER,PRIMARY KEY(hour,user,node));`)
 	must(e)
-	a := &App{db: db, started: time.Now(), sessions: map[string]time.Time{}, attempts: map[string]int{}, pending: map[Key]Count{}, live: map[int]*Conn{}}
-	a.Config = Config{Users: map[int]User{}, Nodes: map[int]Node{}, Hashes: map[int]string{}, Secrets: map[int]string{}, Passwords: map[int]string{}, Settings: Settings{10, 300, 10000, false}, Events: []Event{}}
+	a := &App{pool: loadPool(), rates: map[int]packetRate{}, db: db, started: time.Now(), sessions: map[string]time.Time{}, attempts: map[string]int{}, pending: map[Key]Count{}, live: map[int]*Conn{}}
+	a.Config = Config{Users: map[int]User{}, Nodes: map[int]Node{}, Hashes: map[int]string{}, Secrets: map[int]string{}, Passwords: map[int]string{}, Settings: Settings{Timeout: 10, Idle: 300, Max: 10000, UDP: true, DefaultUDP: true, MaxUDP: a.pool.capacity(), UserUDP: 10, UDPIdle: 300, PPS: 1000, UDPTest: 5}, Events: []Event{}}
 	var b []byte
 	e = db.QueryRow("SELECT body FROM config WHERE id=1").Scan(&b)
 	if e != sql.ErrNoRows {
 		must(e)
 		must(json.Unmarshal(b, &a.Config))
+	}
+	if a.Settings.MaxUDP > a.pool.capacity() {
+		a.Settings.MaxUDP = a.pool.capacity()
 	}
 	path := dir + "/master.key"
 	key, e := os.ReadFile(path)
@@ -159,7 +181,11 @@ func (a *App) save() error {
 		return e
 	}
 	for k, c := range a.pending {
-		_, e = tx.Exec("INSERT INTO traffic VALUES(?,?,?,?,?) ON CONFLICT DO UPDATE SET up=up+excluded.up,down=down+excluded.down", k.Hour, k.User, k.Node, c.Up, c.Down)
+		table := "traffic"
+		if k.Protocol == "UDP" {
+			table = "udp_traffic"
+		}
+		_, e = tx.Exec("INSERT INTO "+table+" VALUES(?,?,?,?,?) ON CONFLICT DO UPDATE SET up=up+excluded.up,down=down+excluded.down", k.Hour, k.User, k.Node, c.Up, c.Down)
 		if e != nil {
 			return e
 		}
@@ -173,7 +199,7 @@ func (a *App) history(from, to int64) ([]Bucket, error) {
 	if e := a.save(); e != nil {
 		return nil, e
 	}
-	rows, e := a.db.Query("SELECT * FROM traffic WHERE hour>=? AND hour<? ORDER BY hour", from, to)
+	rows, e := a.db.Query("SELECT *,'TCP' FROM traffic WHERE hour>=?1 AND hour<?2 UNION ALL SELECT *,'UDP' FROM udp_traffic WHERE hour>=?1 AND hour<?2 ORDER BY hour", from, to)
 	if e != nil {
 		return nil, e
 	}
@@ -181,7 +207,7 @@ func (a *App) history(from, to int64) ([]Bucket, error) {
 	out := []Bucket{}
 	for rows.Next() {
 		var b Bucket
-		if e = rows.Scan(&b.Hour, &b.User, &b.Node, &b.Up, &b.Down); e != nil {
+		if e = rows.Scan(&b.Hour, &b.User, &b.Node, &b.Up, &b.Down, &b.Protocol); e != nil {
 			return nil, e
 		}
 		out = append(out, b)
@@ -224,15 +250,19 @@ func (a *App) flush() {
 	}
 }
 
-func (a *App) today() Count {
+func (a *App) today(protocol string) Count {
+	table := "traffic"
+	if protocol == "UDP" {
+		table = "udp_traffic"
+	}
 	t := time.Now()
 	h := t.Unix()/3600 - int64(t.Hour())
 	var b Count
-	if err := a.db.QueryRow("SELECT coalesce(sum(up),0),coalesce(sum(down),0) FROM traffic WHERE hour>=?", h).Scan(&b.Up, &b.Down); err != nil {
+	if err := a.db.QueryRow("SELECT coalesce(sum(up),0),coalesce(sum(down),0) FROM "+table+" WHERE hour>=?", h).Scan(&b.Up, &b.Down); err != nil {
 		log.Print(err)
 	}
 	for k, c := range a.pending {
-		if k.Hour >= h {
+		if k.Hour >= h && protocol == k.Protocol {
 			b.Up += c.Up
 			b.Down += c.Down
 		}

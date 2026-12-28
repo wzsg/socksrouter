@@ -89,7 +89,7 @@ func TestRouting(t *testing.T) {
 				b := make([]byte, 3)
 				io.ReadFull(c, b)
 				c.Write([]byte{5, 0})
-				if h, code := address(c); code != 0 || h != "example.com:443" {
+				if h, code := requestAddress(c, new(byte)); code != 0 || h != "example.com:443" {
 					return
 				}
 				c.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0})

@@ -85,7 +85,8 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 				live = append(live, *v)
 			}
 		}
-		ok(map[string]any{"today": a.today(), "total": a.total, "admin": a.Admin, "users": a.Users, "nodes": a.Nodes, "settings": a.Settings, "live": live, "events": a.Events, "started": a.started})
+		tcp, udp := a.today("TCP"), a.today("UDP")
+		ok(map[string]any{"today": Count{tcp.Up + udp.Up, tcp.Down + udp.Down}, "todayTCP": tcp, "todayUDP": udp, "udpInfo": a.udpInfo(), "capacity": a.pool.capacity(), "total": a.total, "admin": a.Admin, "users": a.Users, "nodes": a.Nodes, "settings": a.Settings, "live": live, "events": a.Events, "started": a.started})
 		return
 	case "credentials":
 		u, found := a.Users[q.ID]
@@ -108,6 +109,24 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ok(buckets)
+		return
+	case "testUDP":
+		n, found := a.Nodes[q.ID]
+		pw, err := a.secret(q.ID)
+		timeout := a.Settings.UDPTest
+		if !found || err != nil {
+			fail("节点不可用")
+			return
+		}
+		a.Unlock()
+		start := time.Now()
+		err = testUDP(n, pw, timeout)
+		a.Lock()
+		if err != nil {
+			fail(err.Error())
+			return
+		}
+		ok(fmt.Sprintf("DNS 正常 · %d ms", time.Since(start).Milliseconds()))
 		return
 	case "test":
 		n, found := a.Nodes[q.ID]
@@ -172,16 +191,26 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 		a.Hash = hash(q.Password)
 	case "settings":
 		s := q.Settings
+		if s.MaxUDP < 1 || s.MaxUDP > a.pool.capacity() || s.UserUDP < 1 || s.UserUDP > 10000 || s.UDPIdle < 5 || s.UDPIdle > 86400 || s.PPS < 1 || s.PPS > 1000000 || s.UDPTest < 1 || s.UDPTest > 60 {
+			fail("请检查 UDP 设置和可用端口数")
+			return
+		}
 		if s.Timeout < 1 || s.Timeout > 120 || s.Idle < 5 || s.Idle > 86400 || s.Max < 1 || s.Max > 10000 {
 			fail("设置超出范围")
 			return
+		}
+		if !s.AllowUDPFallback {
+			for id, u := range a.Users {
+				u.UDPFallback = false
+				a.Users[id] = u
+			}
 		}
 		a.Settings = s
 		msg = "更新代理设置"
 	case "user":
 		u := q.User
 		old, exists := a.Users[u.ID]
-		if !validName(u.Name) || (!exists && (q.Password == "" || u.ID != 0)) || len(q.Password) > 255 || u.Max < 0 || u.Limit < 0 || u.Cycle != "" && u.Cycle != "day" && u.Cycle != "month" {
+		if u.MaxUDP < 0 || u.MaxUDP > 10000 || !validName(u.Name) || (!exists && (q.Password == "" || u.ID != 0)) || len(q.Password) > 255 || u.Max < 0 || u.Limit < 0 || u.Cycle != "" && u.Cycle != "day" && u.Cycle != "month" {
 			fail("请检查用户信息和密码长度")
 			return
 		}
@@ -204,6 +233,9 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 		if !exists {
 			a.Next++
 			u.ID = a.Next
+		}
+		if !u.UDP || u.Node == 0 || !a.Settings.AllowUDPFallback || !a.Nodes[u.Node].UDP {
+			u.UDPFallback = false
 		}
 		u.Used = old.Used
 		u.Period = period(u.Cycle)
@@ -235,6 +267,20 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 		}
 	case "node":
 		n := q.Node
+		if n.Protocol != "SOCKS5" {
+			n.UDP = false
+		}
+		if !n.UDP {
+			n.RelayMode = ""
+			n.RelayHost = ""
+		}
+		if n.RelayMode != "manual" {
+			n.RelayHost = ""
+		}
+		if n.RelayMode == "manual" && !validHost(n.RelayHost) || n.RelayMode != "" && n.RelayMode != "peer" && n.RelayMode != "manual" {
+			fail("请检查 UDP 中继地址")
+			return
+		}
 		if !validName(n.Name) || n.Name == "本机直连" || !validHost(n.Host) || n.Port < 1 || n.Port > 65535 || n.Protocol != "SOCKS5" && n.Protocol != "HTTP" || len(n.Login) > 255 || len(q.Password) > 255 || n.ID != 0 && a.Nodes[n.ID].ID == 0 {
 			fail("请检查节点配置")
 			return
@@ -281,6 +327,18 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 		must(json.Unmarshal(before, &a.Config))
 		fail("保存失败，请检查磁盘")
 		return
+	}
+	if action == "deleteUser" {
+		delete(a.rates, q.ID)
+	}
+	for _, v := range a.live {
+		if v.Protocol != "UDP" {
+			continue
+		}
+		node := a.Nodes[v.NodeID]
+		if v.Fallback && !a.Users[v.UID].UDPFallback || !a.Settings.UDP || !a.Users[v.UID].UDP || v.NodeID != 0 && (!node.UDP || !node.Enabled) {
+			a.kick(0, v.ID)
+		}
 	}
 	if disconnect != 0 {
 		a.kick(disconnect, 0)

@@ -5,6 +5,11 @@ services:
     ports:
       - "${WEB_BIND:-127.0.0.1:8080}:8080"
       - "${SOCKS_BIND:-127.0.0.1:1080}:1080"
+      - "${UDP_HOST_IP:-127.0.0.1}:${UDP_PORTS:-20000-20031}:${UDP_PORTS:-20000-20031}/udp"
+    environment:
+      UDP_PUBLIC_IP: "${UDP_PUBLIC_IP:-127.0.0.1}"
+      UDP_PORTS: "${UDP_PORTS:-20000-20031}"
+      UDP_BIND_IP: 0.0.0.0
     volumes:
       - data:/data
     security_opt:

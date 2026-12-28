@@ -112,6 +112,7 @@ func main() {
 				a.Unlock()
 			}
 			if i%86400 == 0 {
+				a.db.Exec("DELETE FROM udp_traffic WHERE hour<?", time.Now().Unix()/3600-8760)
 				a.db.Exec("DELETE FROM traffic WHERE hour<?", time.Now().Unix()/3600-8760)
 			}
 		}
