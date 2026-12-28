@@ -36,7 +36,7 @@ func parseProxyLine(line string) (string, int, string, string, error) {
 		host, tail, _ = strings.Cut(line, ":")
 	}
 	parts := strings.SplitN(tail, ":", 3)
-	if !validHost(host) || len(parts) != 3 || parts[1] == "" || parts[2] == "" || len(parts[1]) > 255 || len(parts[2]) > 255 {
+	if !validHost(host) || len(parts) != 3 || (parts[1] == "") != (parts[2] == "") || len(parts[1]) > 255 || len(parts[2]) > 255 {
 		return "", 0, "", "", bad
 	}
 	port, e := strconv.ParseUint(parts[0], 10, 16)

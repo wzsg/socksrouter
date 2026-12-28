@@ -11,6 +11,7 @@ import (
 )
 
 type Input struct {
+	Bulk                BulkRequest
 	Count               int
 	Provider            Provider
 	Line                string
@@ -76,6 +77,14 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch action {
+	case "bulkUsers", "bulkNodes":
+		result, err := a.bulk(action == "bulkNodes", q.Bulk)
+		if err != nil {
+			fail(err.Error())
+			return
+		}
+		ok(result)
+		return
 	case "logout":
 		delete(a.sessions, token)
 		ok(true)

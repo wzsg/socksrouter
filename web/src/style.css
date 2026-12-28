@@ -138,7 +138,7 @@ input[type="checkbox"] {
   gap: 35px;
 }
 .brand small,
-footer {
+aside footer {
   letter-spacing: 2px;
   color: #9faef5;
   font-weight: 600;
@@ -235,7 +235,7 @@ aside button.active {
   background: #5061e9;
   color: white;
 }
-footer {
+aside footer {
   position: absolute;
   bottom: 25px;
   left: 32px;
@@ -491,4 +491,32 @@ td .link svg {
 }
 .batch-result .row:last-child {
   margin-top: 20px;
+}
+
+.table-scroll {
+  overflow-x: auto;
+}
+.table-scroll table {
+  margin-top: 0;
+}
+.table-scroll input[type="checkbox"] {
+  width: 17px;
+  height: 17px;
+  vertical-align: middle;
+  margin: 0;
+  cursor: pointer;
+}
+tr.picked {
+  background: #f4f6ff;
+}
+.usage {
+  margin-top: 6px;
+  width: 108px;
+  height: 4px;
+  background: #e2e7f2;
+  border-radius: 3px;
+}
+.usage div {
+  height: 100%;
+  border-radius: 3px;
 }

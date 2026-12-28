@@ -24,14 +24,18 @@ func usable(u User) bool {
 func (a *App) kick(uid, id int) {
 	for _, c := range a.live {
 		if (uid == 0 || uid == c.UID) && (id == 0 || id == c.ID) {
-			c.stopped = true
-			c.client.Close()
-			if c.remote != nil {
-				c.remote.Close()
-			}
+			c.stop()
 		}
 	}
 }
+func (c *Conn) stop() {
+	c.stopped = true
+	c.client.Close()
+	if c.remote != nil {
+		c.remote.Close()
+	}
+}
+
 func field(c net.Conn) string {
 	var n [1]byte
 	if _, e := io.ReadFull(c, n[:]); e != nil {

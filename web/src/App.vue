@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import BulkActions from "./BulkActions.vue";
 import Providers from "./Providers.vue";
 import BatchNodes from "./BatchNodes.vue";
-import { ref, computed, onMounted, nextTick } from "vue";
+import { watch, ref, computed, onMounted, nextTick } from "vue";
 import {
   Building2,
   ListPlus,
@@ -336,6 +337,8 @@ function go(i: number, push = true) {
   generated.value = null;
   pass.value = repeat.value = old.value = "";
 
+  selected.value.clear();
+  statusFilter.value = "";
   page.value = i;
   query.value = filter.value = "";
   menu.value = false;
@@ -392,6 +395,7 @@ type BatchResult = {
   users: { Name: string; Password: string }[];
   endpoint: string;
 };
+const copying = ref(false);
 const generated = ref<BatchResult | null>(null);
 const batchText = computed(() => {
   const data = generated.value;
@@ -402,7 +406,14 @@ const batchText = computed(() => {
       const pair = u.Name + ":" + u.Password;
       if (resultFormat.value === "pair") return pair;
       if (resultFormat.value === "host") return address + ":" + pair;
-      return "socks5://" + pair + "@" + address;
+      return (
+        "socks5://" +
+        encodeURIComponent(u.Name) +
+        ":" +
+        encodeURIComponent(u.Password) +
+        "@" +
+        address
+      );
     })
     .join("\n");
 });
@@ -509,6 +520,7 @@ async function save() {
     pass.value = "";
     if (mode.value === "app" && page.value === 1) {
       resultFormat.value = "uri";
+      copying.value = false;
       generated.value = data;
     }
     await refresh();
@@ -520,11 +532,28 @@ async function save() {
     Disconnect: disconnect.value,
   });
 }
-const rows = computed(() =>
+const selectable = computed(() => page.value === 1 || page.value === 3);
+const selected = ref(new Set<number>()),
+  statusFilter = ref("");
+const statuses = computed(() =>
+  page.value === 1
+    ? ["在线", "离线", "禁用", "已到期", "额度耗尽"]
+    : ["正常", "异常", "未检测", "禁用"],
+);
+function rowStatus(x: any) {
+  if (!x.Enabled) return "禁用";
+  if (page.value === 3)
+    return x.CheckError ? "异常" : x.ExitIP ? "正常" : "未检测";
+  if (x.Expires && x.Expires < date()) return "已到期";
+  if (x.Limit && x.Used >= x.Limit) return "额度耗尽";
+  return count(x.ID) ? "在线" : "离线";
+}
+const rows = computed<any[]>(() =>
   [[], users.value, live.value, nodes.value, [], state.value.events, []][
     page.value
   ].filter(
     (x: any) =>
+      (!statusFilter.value || rowStatus(x) === statusFilter.value) &&
       (!filter.value ||
         (page.value === 1
           ? route(x)
@@ -538,6 +567,25 @@ const rows = computed(() =>
         .includes(query.value.toLowerCase()),
   ),
 );
+const picked = computed(() =>
+  selectable.value ? rows.value.filter((x) => selected.value.has(x.ID)) : [],
+);
+watch([query, filter, statusFilter, page, mode], () => selected.value.clear());
+watch(picked, (items) => {
+  if (items.length !== selected.value.size)
+    selected.value = new Set(items.map((x) => x.ID));
+});
+function toggleAll() {
+  selected.value =
+    picked.value.length === rows.value.length
+      ? new Set()
+      : new Set(rows.value.map((x) => x.ID));
+}
+function showConnections(data: BatchResult) {
+  copying.value = true;
+  resultFormat.value = "uri";
+  generated.value = data;
+}
 const cards = computed(() => [
   ["用户总数", users.value.length, Users],
   ["在线用户", online.value, Activity],
@@ -842,275 +890,343 @@ onMounted(() => {
                 {{ v }}
               </option>
             </select>
+            <select
+              v-if="selectable"
+              v-model="statusFilter"
+              aria-label="按状态筛选"
+            >
+              <option value="">
+                {{ page === 1 ? "全部状态" : "全部检测状态" }}
+              </option>
+              <option v-for="v in statuses">{{ v }}</option>
+            </select>
             <span class="grow" /><small
               >{{ page === 2 ? online + " 位用户 · " : "" }}共
               {{ rows.length }} 条</small
             >
           </div>
-          <table>
-            <thead>
-              <tr>
-                <th
-                  v-for="h in {
-                    1: [
-                      '用户名',
-                      '状态',
-                      '出口',
-                      '连接',
-                      '已用 / 额度',
-                      '有效期',
-                      '操作',
-                    ],
-                    2: [
-                      '用户',
-                      '来源',
-                      '出口',
-                      '目标',
-                      '上传 / 下载',
-                      '时长',
-                      '操作',
-                    ],
-                    3: [
-                      '节点',
-                      '代理供应商',
-                      '协议',
-                      '地址',
-                      '出口 IP / 国家',
-                      '关联用户',
-                      '连接',
-                      '检测结果',
-                      '操作',
-                    ],
-                    5: ['时间', '类型', '事件'],
-                  }[page]"
+          <BulkActions
+            v-if="selectable"
+            :key="page"
+            :nodes-mode="page === 3"
+            :selected="picked"
+            :users="users"
+            :nodes="nodes"
+            :providers="providers"
+            :request="api"
+            :busy="busy"
+            @clear="selected.clear()"
+            @refresh="refresh().catch((e) => toast(e.message))"
+            @toast="toast"
+            @credentials="showConnections"
+            @udp="(id, value) => (udpResults[id] = value)"
+          />
+          <div class="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th v-if="selectable">
+                    <input
+                      type="checkbox"
+                      aria-label="全选筛选结果"
+                      :disabled="!rows.length"
+                      :checked="!!rows.length && picked.length === rows.length"
+                      :indeterminate="
+                        !!picked.length && picked.length < rows.length
+                      "
+                      @change="toggleAll"
+                    />
+                  </th>
+                  <th
+                    v-for="h in {
+                      1: [
+                        '用户名',
+                        '状态',
+                        '出口',
+                        '连接',
+                        '已用 / 额度',
+                        '有效期',
+                        '操作',
+                      ],
+                      2: [
+                        '用户',
+                        '来源',
+                        '出口',
+                        '目标',
+                        '上传 / 下载',
+                        '时长',
+                        '操作',
+                      ],
+                      3: [
+                        '节点',
+                        '代理供应商',
+                        '协议',
+                        '地址',
+                        '出口 IP / 国家',
+                        '关联用户',
+                        '连接',
+                        '检测结果',
+                        '操作',
+                      ],
+                      5: ['时间', '类型', '事件'],
+                    }[page]"
+                  >
+                    {{ h }}
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr
+                  v-for="(x, i) in rows"
+                  :key="x.ID ?? i"
+                  :class="{ picked: selectable && selected.has(x.ID) }"
                 >
-                  {{ h }}
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="x in rows">
-                <template v-if="page === 1"
-                  ><td>
-                    <b>{{ x.Name }}</b><small>{{ x.Note }}</small>
+                  <td v-if="selectable">
+                    <input
+                      type="checkbox"
+                      v-model="selected"
+                      :value="x.ID"
+                      :aria-label="'选择 ' + x.Name"
+                    />
                   </td>
-                  <td>
-                    <span class="tag" :class="{ off: !count(x.ID) }">{{
-                      !x.Enabled
-                        ? "禁用"
-                        : x.Expires && x.Expires < date()
-                          ? "已到期"
-                          : x.Limit && x.Used >= x.Limit
-                            ? "额度耗尽"
-                            : count(x.ID)
-                              ? "在线"
-                              : "离线"
-                    }}</span>
-                  </td>
-                  <td>
-                    {{ route(x) }}<small>UDP · {{ udpStatus(x) }}</small>
-                  </td>
-                  <td>{{ count(x.ID) }}</td>
-                  <td>
-                    {{ fmt(x.Used) }} / {{ x.Limit ? fmt(x.Limit) : "不限" }}
-                  </td>
-                  <td>{{ x.Expires || "永久" }}</td>
-                  <td>
-                    <button
-                      class="link"
-                      @click="run(() => copyConnection(x.ID, true))"
-                    >
-                      查看鉴权
-                    </button>
-                    <button
-                      class="link"
-                      title="复制 SOCKS5 链接，包含用户名和密码"
-                      :disabled="busy"
-                      @click="run(() => copyConnection(x.ID))"
-                    >
-                      <Copy />复制连接
-                    </button>
-                    <button class="link" @click="open('用户', x)">编辑</button
-                    ><button
-                      class="link"
-                      @click="
-                        run(() =>
-                          change(
-                            'reset',
-                            { ID: x.ID },
-                            '重置该用户的已用额度？',
-                          ),
-                        )
-                      "
-                    >
-                      重置额度</button
-                    ><button
-                      v-if="count(x.ID)"
-                      class="link"
-                      @click="
-                        run(() =>
-                          change(
-                            'kick',
-                            { User: { ID: x.ID } },
-                            '断开该用户全部连接？',
-                          ),
-                        )
-                      "
-                    >
-                      下线</button
-                    ><button
-                      class="link red"
-                      @click="
-                        run(() =>
-                          change(
-                            'deleteUser',
-                            { ID: x.ID },
-                            '删除用户 ' + x.Name + ' 并断开连接？',
-                          ),
-                        )
-                      "
-                    >
-                      删除
-                    </button>
-                  </td></template
-                >
-                <template v-if="page === 2"
-                  ><td>
-                    {{ x.User }}<small>{{ x.Protocol }}</small>
-                  </td>
-                  <td>
-                    {{ x.Source
-                    }}<small v-if="x.ClientPort"
-                      >源端口 {{ x.ClientPort }}</small
-                    >
-                  </td>
-                  <td>
-                    {{ x.Exit
-                    }}<small class="red" v-if="x.Fallback">上游故障回退</small>
-                  </td>
-                  <td>
-                    <template v-if="x.Protocol === 'UDP'"
-                      ><details>
-                        <summary>UDP · 中继端口 {{ x.RelayPort }}</summary>
-                        <small
-                          >上传 {{ x.PacketsUp }} 包 · 下载
-                          {{ x.PacketsDown }} 包 · 丢弃
-                          {{ x.Dropped }} 包</small
-                        >
-                        <small
-                          >最近活动
-                          {{
-                            new Date(x.LastActive).toLocaleTimeString()
-                          }}</small
-                        >
-                        <small v-for="dest in x.Recent">{{ dest }}</small>
-                      </details></template
-                    >
-                    <template v-else>{{ x.Target }}</template>
-                  </td>
-                  <td>{{ fmt(x.Up) }} / {{ fmt(x.Down) }}</td>
-                  <td>{{ duration(x.Start) }}</td>
-                  <td>
-                    <button
-                      class="link"
-                      @click="
-                        run(() => change('kick', { ID: x.ID }, '断开此连接？'))
-                      "
-                    >
-                      断开
-                    </button>
-                  </td></template
-                >
-                <template v-if="page === 3"
-                  ><td>{{ x.Name }} {{ x.Enabled ? "" : "（禁用）" }}</td>
-                  <td>{{ providerName(x.ProviderID) }}</td>
-                  <td>
-                    {{ x.Protocol }}
-                    <small>{{ x.UDP ? "支持 UDP" : "仅 TCP" }}</small>
-                  </td>
-                  <td>{{ x.Host }}:{{ x.Port }}</td>
-                  <td>
-                    <template v-if="x.ExitIP"
-                      ><b>{{ x.ExitIP }}</b
-                      ><small class="exit-country"
-                        ><img
-                          v-if="flagURL(x.CountryCode)"
-                          :src="flagURL(x.CountryCode)"
-                          width="20"
-                          height="15"
-                          alt=""
-                          loading="lazy"
-                        />{{ country(x) }}
-                        {{ x.CheckError ? "（上次成功）" : "" }}</small
-                      ></template
-                    ><span v-else>—</span>
-                  </td>
-                  <td>{{ users.filter((u) => u.Node === x.ID).length }}</td>
-                  <td>{{ live.filter((c) => c.NodeID === x.ID).length }}</td>
-                  <td>
-                    <span v-if="testing === x.ID">检测中…</span>
-                    <span
-                      class="red"
-                      v-else-if="x.CheckError"
-                      :title="x.CheckError"
-                      style="
-                        display: block;
-                        white-space: normal;
-                        max-width: 210px;
-                      "
-                      >{{ x.CheckError }}</span
-                    >
-                    <span v-else-if="x.ExitIP" class="tag"
-                      >TCP · {{ x.LatencyMS }} ms</span
-                    ><span v-else>未检测</span>
-                    <small v-if="x.CheckError || x.ExitIP">{{
-                      new Date(x.CheckedAt).toLocaleString()
-                    }}</small>
-                    <small v-if="x.UDP"
-                      >UDP · {{ udpResults[x.ID] || "未检测" }}</small
-                    >
-                  </td>
-                  <td>
-                    <button class="link" @click="open('节点', x)">编辑</button>
-                    <button
-                      class="link"
-                      :disabled="busy"
-                      @click="run(() => retest(x.ID))"
-                    >
-                      测试 TCP
-                    </button>
-                    <button
-                      v-if="x.UDP"
-                      class="link"
-                      :disabled="busy"
-                      title="经上游向 1.1.1.1 查询 example.com"
-                      @click="run(() => probeUDP(x.ID))"
-                    >
-                      测试 UDP</button
-                    ><button
-                      class="link red"
-                      @click="
-                        run(() =>
-                          change(
-                            'deleteNode',
-                            { ID: x.ID },
-                            '删除节点 ' + x.Name + '？',
-                          ),
-                        )
-                      "
-                    >
-                      删除
-                    </button>
-                  </td></template
-                >
-                <template v-if="page === 5"
-                  ><td>{{ x.Time }}</td>
-                  <td>{{ x.Kind }}</td>
-                  <td>{{ x.Message }}</td></template
-                >
-              </tr>
-            </tbody>
-          </table>
+                  <template v-if="page === 1"
+                    ><td>
+                      <b>{{ x.Name }}</b><small>{{ x.Note }}</small>
+                    </td>
+                    <td>
+                      <span class="tag" :class="{ off: !count(x.ID) }">{{
+                        rowStatus(x)
+                      }}</span>
+                    </td>
+                    <td>
+                      <img
+                        v-if="flagURL(state.nodes[x.Node]?.CountryCode)"
+                        :src="flagURL(state.nodes[x.Node]?.CountryCode)"
+                        width="17"
+                        height="12"
+                        alt=""
+                        loading="lazy"
+                      />
+                      {{ route(x) }}<small>UDP · {{ udpStatus(x) }}</small>
+                    </td>
+                    <td>{{ count(x.ID) }}</td>
+                    <td>
+                      {{ fmt(x.Used) }} / {{ x.Limit ? fmt(x.Limit) : "不限" }}
+                      <div v-if="x.Limit" class="usage">
+                        <div
+                          :style="{
+                            width:
+                              Math.min(100, (x.Used * 100) / x.Limit) + '%',
+                            background:
+                              x.Used >= x.Limit * 0.8 ? '#ed991d' : '#5466ef',
+                          }"
+                        ></div>
+                      </div>
+                    </td>
+                    <td>{{ x.Expires || "永久" }}</td>
+                    <td>
+                      <button
+                        class="link"
+                        @click="run(() => copyConnection(x.ID, true))"
+                      >
+                        查看鉴权
+                      </button>
+                      <button
+                        class="link"
+                        title="复制 SOCKS5 链接，包含用户名和密码"
+                        :disabled="busy"
+                        @click="run(() => copyConnection(x.ID))"
+                      >
+                        <Copy />复制连接
+                      </button>
+                      <button class="link" @click="open('用户', x)">编辑</button
+                      ><button
+                        class="link"
+                        @click="
+                          run(() =>
+                            change(
+                              'reset',
+                              { ID: x.ID },
+                              '重置该用户的已用额度？',
+                            ),
+                          )
+                        "
+                      >
+                        重置额度</button
+                      ><button
+                        v-if="count(x.ID)"
+                        class="link"
+                        @click="
+                          run(() =>
+                            change(
+                              'kick',
+                              { User: { ID: x.ID } },
+                              '断开该用户全部连接？',
+                            ),
+                          )
+                        "
+                      >
+                        下线</button
+                      ><button
+                        class="link red"
+                        @click="
+                          run(() =>
+                            change(
+                              'deleteUser',
+                              { ID: x.ID },
+                              '删除用户 ' + x.Name + ' 并断开连接？',
+                            ),
+                          )
+                        "
+                      >
+                        删除
+                      </button>
+                    </td></template
+                  >
+                  <template v-if="page === 2"
+                    ><td>
+                      {{ x.User }}<small>{{ x.Protocol }}</small>
+                    </td>
+                    <td>
+                      {{ x.Source
+                      }}<small v-if="x.ClientPort"
+                        >源端口 {{ x.ClientPort }}</small
+                      >
+                    </td>
+                    <td>
+                      {{ x.Exit
+                      }}<small class="red" v-if="x.Fallback"
+                        >上游故障回退</small
+                      >
+                    </td>
+                    <td>
+                      <template v-if="x.Protocol === 'UDP'"
+                        ><details>
+                          <summary>UDP · 中继端口 {{ x.RelayPort }}</summary>
+                          <small
+                            >上传 {{ x.PacketsUp }} 包 · 下载
+                            {{ x.PacketsDown }} 包 · 丢弃
+                            {{ x.Dropped }} 包</small
+                          >
+                          <small
+                            >最近活动
+                            {{
+                              new Date(x.LastActive).toLocaleTimeString()
+                            }}</small
+                          >
+                          <small v-for="dest in x.Recent">{{ dest }}</small>
+                        </details></template
+                      >
+                      <template v-else>{{ x.Target }}</template>
+                    </td>
+                    <td>{{ fmt(x.Up) }} / {{ fmt(x.Down) }}</td>
+                    <td>{{ duration(x.Start) }}</td>
+                    <td>
+                      <button
+                        class="link"
+                        @click="
+                          run(() =>
+                            change('kick', { ID: x.ID }, '断开此连接？'),
+                          )
+                        "
+                      >
+                        断开
+                      </button>
+                    </td></template
+                  >
+                  <template v-if="page === 3"
+                    ><td>{{ x.Name }} {{ x.Enabled ? "" : "（禁用）" }}</td>
+                    <td>{{ providerName(x.ProviderID) }}</td>
+                    <td>
+                      {{ x.Protocol }}
+                      <small>{{ x.UDP ? "支持 UDP" : "仅 TCP" }}</small>
+                    </td>
+                    <td>{{ x.Host }}:{{ x.Port }}</td>
+                    <td>
+                      <template v-if="x.ExitIP"
+                        ><b>{{ x.ExitIP }}</b
+                        ><small class="exit-country"
+                          ><img
+                            v-if="flagURL(x.CountryCode)"
+                            :src="flagURL(x.CountryCode)"
+                            width="20"
+                            height="15"
+                            alt=""
+                            loading="lazy"
+                          />{{ country(x) }}
+                          {{ x.CheckError ? "（上次成功）" : "" }}</small
+                        ></template
+                      ><span v-else>—</span>
+                    </td>
+                    <td>{{ users.filter((u) => u.Node === x.ID).length }}</td>
+                    <td>{{ live.filter((c) => c.NodeID === x.ID).length }}</td>
+                    <td>
+                      <span v-if="testing === x.ID">检测中…</span>
+                      <span
+                        class="red"
+                        v-else-if="x.CheckError"
+                        :title="x.CheckError"
+                        style="
+                          display: block;
+                          white-space: normal;
+                          max-width: 210px;
+                        "
+                        >{{ x.CheckError }}</span
+                      >
+                      <span v-else-if="x.ExitIP" class="tag"
+                        >TCP · {{ x.LatencyMS }} ms</span
+                      ><span v-else>未检测</span>
+                      <small v-if="x.CheckError || x.ExitIP">{{
+                        new Date(x.CheckedAt).toLocaleString()
+                      }}</small>
+                      <small v-if="x.UDP"
+                        >UDP · {{ udpResults[x.ID] || "未检测" }}</small
+                      >
+                    </td>
+                    <td>
+                      <button class="link" @click="open('节点', x)">
+                        编辑
+                      </button>
+                      <button
+                        class="link"
+                        :disabled="busy"
+                        @click="run(() => retest(x.ID))"
+                      >
+                        测试 TCP
+                      </button>
+                      <button
+                        v-if="x.UDP"
+                        class="link"
+                        :disabled="busy"
+                        title="经上游向 1.1.1.1 查询 example.com"
+                        @click="run(() => probeUDP(x.ID))"
+                      >
+                        测试 UDP</button
+                      ><button
+                        class="link red"
+                        @click="
+                          run(() =>
+                            change(
+                              'deleteNode',
+                              { ID: x.ID },
+                              '删除节点 ' + x.Name + '？',
+                            ),
+                          )
+                        "
+                      >
+                        删除
+                      </button>
+                    </td></template
+                  >
+                  <template v-if="page === 5"
+                    ><td>{{ x.Time }}</td>
+                    <td>{{ x.Kind }}</td>
+                    <td>{{ x.Message }}</td></template
+                  >
+                </tr>
+              </tbody>
+            </table>
+          </div>
           <p class="empty" v-if="!rows.length">暂无记录</p>
         </section>
         <div v-if="page === 6" class="two">
@@ -1252,10 +1368,13 @@ onMounted(() => {
       <section
         class="drawer batch-result"
         role="dialog"
-        aria-label="批量新增结果"
+        :aria-label="copying ? '批量复制连接' : '批量新增结果'"
       >
         <div class="row">
-          <h3>已新增 {{ generated.users.length }} 个用户</h3>
+          <h3>
+            {{ copying ? "已选" : "已新增" }}
+            {{ generated.users.length }} 个用户
+          </h3>
           <span class="grow" /><button
             aria-label="关闭"
             @click="generated = null"

@@ -125,7 +125,10 @@ async function submit() {
           ><input type="checkbox" v-model="udp" /> 支持 UDP</label
         >
         <label for="entries">主机:端口:用户名:密码</label>
-        <small>每行一个，空行自动忽略。节点名称按主机和端口生成。</small>
+        <small
+          >每行一个，空行自动忽略，无认证请用
+          主机:端口::。节点名称按主机和端口生成。</small
+        >
         <textarea
           id="entries"
           v-model="text"
