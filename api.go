@@ -1,0 +1,279 @@
+package main
+
+import (
+	"crypto/tls"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type Input struct {
+	Name, Password, Old string
+	User                User
+	Node                Node
+	ID                  int
+	Disconnect, Clear   bool
+	Settings            Settings
+	From, To            int64
+}
+
+func (a *App) api(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "POST" || r.Header.Get("Content-Type") != "application/json" {
+		http.Error(w, "请求无效", 400)
+		return
+	}
+	var q Input
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384)).Decode(&q) != nil {
+		http.Error(w, "参数无效", 400)
+		return
+	}
+	fail := func(s string) { http.Error(w, s, 400) }
+	var response []byte
+	defer func() {
+		if response != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.Write(response)
+		}
+	}()
+	ok := func(v any) { response, _ = json.Marshal(v) }
+	action := strings.TrimPrefix(r.URL.Path, "/api/")
+	cookie, _ := r.Cookie("socksrouter_session")
+	token := ""
+	if cookie != nil {
+		token = cookie.Value
+	}
+	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
+	a.Lock()
+	defer a.Unlock()
+	logged := time.Now().Before(a.sessions[token])
+	if action == "status" {
+		ok(map[string]any{"ready": a.Admin != "", "logged": logged})
+		return
+	}
+	if action == "login" {
+		if a.Admin == "" || a.attempts[ip] >= 8 || q.Name != a.Admin || !check(q.Password, a.Hash) {
+			a.attempts[ip]++
+			a.event("认证", "后台登录失败 · "+ip)
+			fail("账号或密码错误，连续失败请稍后再试")
+			return
+		}
+		delete(a.attempts, ip)
+		token = enc.EncodeToString(random(32))
+		a.sessions[token] = time.Now().Add(12 * time.Hour)
+		http.SetCookie(w, &http.Cookie{Name: "socksrouter_session", Value: token, Path: "/", HttpOnly: true, Secure: r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https", SameSite: http.SameSiteStrictMode})
+		a.event("认证", "管理员登录 · "+ip)
+		ok(true)
+		return
+	}
+	if action != "setup" && !logged {
+		http.Error(w, "请重新登录", 401)
+		return
+	}
+	switch action {
+	case "logout":
+		delete(a.sessions, token)
+		ok(true)
+		return
+	case "state":
+		live := []Conn{}
+		for _, v := range a.live {
+			if v.remote != nil {
+				live = append(live, *v)
+			}
+		}
+		ok(map[string]any{"today": a.today(), "total": a.total, "admin": a.Admin, "users": a.Users, "nodes": a.Nodes, "settings": a.Settings, "live": live, "events": a.Events, "started": a.started})
+		return
+	case "history":
+		buckets, e := a.history(q.From, q.To)
+		if e != nil {
+			fail("统计读取失败")
+			return
+		}
+		ok(buckets)
+		return
+	case "test":
+		n, found := a.Nodes[q.ID]
+		p, e := a.secret(q.ID)
+		timeout := a.Settings.Timeout
+		if !found || e != nil {
+			fail("节点不可用")
+			return
+		}
+		a.Unlock()
+		start := time.Now()
+		c, e := dial(n, p, "example.com:443", timeout)
+		if e == nil {
+			c.SetDeadline(time.Now().Add(time.Duration(timeout) * time.Second))
+			e = tls.Client(c, &tls.Config{ServerName: "example.com"}).Handshake()
+			c.Close()
+		}
+		a.Lock()
+		if e != nil {
+			fail("检测失败，请检查节点认证及 example.com:443 可达性")
+			return
+		}
+		ok(fmt.Sprintf("连接成功 · %d ms", time.Since(start).Milliseconds()))
+		return
+	case "kick":
+		if q.ID <= 0 && q.User.ID <= 0 {
+			fail("请选择连接")
+			return
+		}
+		a.kick(q.User.ID, q.ID)
+		a.event("操作", "断开连接")
+		ok(true)
+		return
+	}
+	before, _ := json.Marshal(a.Config)
+	msg := ""
+	disconnect := 0
+	switch action {
+	case "setup", "password":
+		if action == "setup" && a.Admin != "" {
+			fail("已经完成初始化")
+			return
+		}
+		if action == "password" && !check(q.Old, a.Hash) {
+			fail("当前密码错误")
+			return
+		}
+		if len(q.Password) < 8 || len(q.Password) > 255 {
+			fail("密码需为 8 至 255 字节")
+			return
+		}
+		if action == "setup" {
+			if !validName(q.Name) {
+				fail("管理员账号无效")
+				return
+			}
+			a.Admin = q.Name
+			msg = "初始化管理员"
+		} else {
+			msg = "修改管理员密码"
+		}
+		a.Hash = hash(q.Password)
+	case "settings":
+		s := q.Settings
+		if s.Timeout < 1 || s.Timeout > 120 || s.Idle < 5 || s.Idle > 86400 || s.Max < 1 || s.Max > 10000 {
+			fail("设置超出范围")
+			return
+		}
+		a.Settings = s
+		msg = "更新代理设置"
+	case "user":
+		u := q.User
+		old, exists := a.Users[u.ID]
+		if !validName(u.Name) || (!exists && (q.Password == "" || u.ID != 0)) || len(q.Password) > 255 || u.Max < 0 || u.Limit < 0 || u.Cycle != "" && u.Cycle != "day" && u.Cycle != "month" {
+			fail("请检查用户信息和密码长度")
+			return
+		}
+		if u.Expires != "" {
+			if _, e := time.Parse(time.DateOnly, u.Expires); e != nil {
+				fail("日期无效")
+				return
+			}
+		}
+		for _, other := range a.Users {
+			if other.ID != u.ID && other.Name == u.Name {
+				fail("用户名重复")
+				return
+			}
+		}
+		if u.Node != 0 && a.Nodes[u.Node].ID == 0 {
+			fail("节点不存在")
+			return
+		}
+		if !exists {
+			a.Next++
+			u.ID = a.Next
+		}
+		u.Used = old.Used
+		u.Period = period(u.Cycle)
+		if q.Password != "" {
+			a.Hashes[u.ID] = hash(q.Password)
+		}
+		a.Users[u.ID] = u
+		if !usable(u) || q.Disconnect {
+			disconnect = u.ID
+		}
+		msg = "保存用户 " + u.Name
+	case "reset", "deleteUser":
+		u, found := a.Users[q.ID]
+		if !found {
+			fail("用户不存在")
+			return
+		}
+		if action == "reset" {
+			u.Used = 0
+			a.Users[q.ID] = u
+			msg = "重置额度 " + u.Name
+		} else {
+			delete(a.Users, q.ID)
+			delete(a.Hashes, q.ID)
+			disconnect = q.ID
+			msg = "删除用户 " + u.Name
+		}
+	case "node":
+		n := q.Node
+		if !validName(n.Name) || n.Name == "本机直连" || !validHost(n.Host) || n.Port < 1 || n.Port > 65535 || n.Protocol != "SOCKS5" && n.Protocol != "HTTP" || len(n.Login) > 255 || len(q.Password) > 255 || n.ID != 0 && a.Nodes[n.ID].ID == 0 {
+			fail("请检查节点配置")
+			return
+		}
+		for _, other := range a.Nodes {
+			if other.ID != n.ID && other.Name == n.Name {
+				fail("节点名称重复")
+				return
+			}
+		}
+		if n.ID == 0 {
+			a.Next++
+			n.ID = a.Next
+		}
+		if q.Clear || n.Login == "" {
+			delete(a.Secrets, n.ID)
+		} else if q.Password != "" {
+			a.Secrets[n.ID] = enc.EncodeToString(a.box.Seal(nil, nil, []byte(q.Password), []byte(strconv.Itoa(n.ID))))
+		}
+		n.HasPassword = a.Secrets[n.ID] != ""
+		a.Nodes[n.ID] = n
+		msg = "保存节点 " + n.Name
+	case "deleteNode":
+		if a.Nodes[q.ID].ID == 0 {
+			fail("节点不存在")
+			return
+		}
+		for _, u := range a.Users {
+			if u.Node == q.ID {
+				fail("请先迁移关联用户")
+				return
+			}
+		}
+		msg = "删除节点 " + a.Nodes[q.ID].Name
+		delete(a.Nodes, q.ID)
+		delete(a.Secrets, q.ID)
+	default:
+		fail("未知操作")
+		return
+	}
+	a.event("操作", msg)
+	if e := a.save(); e != nil {
+		a.Config = Config{}
+		must(json.Unmarshal(before, &a.Config))
+		fail("保存失败，请检查磁盘")
+		return
+	}
+	if disconnect != 0 {
+		a.kick(disconnect, 0)
+	}
+	if action == "password" {
+		clear(a.sessions)
+	}
+	ok(true)
+}
+func validName(s string) bool {
+	return len(s) > 0 && len(s) <= 100 && strings.TrimSpace(s) == s && !strings.ContainsAny(s, "\r\n\x00")
+}

@@ -1,0 +1,15 @@
+data/
+web/node_modules/
+web/dist/*
+!web/dist/.keep
+.env
+socksrouter
+.git/
+
+.env.*
+!.env.example
+*.db
+*.db-*
+*.key
+*.pem
+backup-*/

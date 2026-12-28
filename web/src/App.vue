@@ -1,0 +1,909 @@
+<script setup lang="ts">
+import { ref, computed, onMounted, nextTick } from "vue";
+import {
+  Boxes,
+  Users,
+  Activity,
+  Server,
+  ChartNoAxesCombined,
+  Logs,
+  Settings,
+  LayoutDashboard,
+  ArrowRight,
+  LogOut,
+  Plus,
+  Search,
+  PanelLeft,
+  Eye,
+  EyeOff,
+  ArrowUpRight,
+  ArrowDownLeft,
+  Waypoints,
+  ShieldCheck,
+  X,
+  KeyRound,
+} from "lucide-vue-next";
+import * as ec from "echarts/core";
+import { LineChart } from "echarts/charts";
+import { GridComponent, TooltipComponent } from "echarts/components";
+import { CanvasRenderer } from "echarts/renderers";
+ec.use([LineChart, GridComponent, TooltipComponent, CanvasRenderer]);
+const tabs = [
+  "仪表盘",
+  "用户管理",
+  "在线连接",
+  "上游代理",
+  "流量统计",
+  "系统日志",
+  "系统设置",
+];
+const icons = [
+  LayoutDashboard,
+  Users,
+  Activity,
+  Server,
+  ChartNoAxesCombined,
+  Logs,
+  Settings,
+];
+const page = ref(0),
+  mode = ref(""),
+  name = ref(""),
+  pass = ref(""),
+  repeat = ref(""),
+  old = ref(""),
+  show = ref(false),
+  busy = ref(false),
+  notice = ref(""),
+  panel = ref(""),
+  menu = ref(false),
+  query = ref(""),
+  filter = ref(""),
+  disconnect = ref(false);
+const state = ref<any>({ users: {}, nodes: {}, live: [], events: [] }),
+  form = ref<any>({}),
+  cfg = ref<any>({}),
+  history = ref<any[]>([]),
+  results = ref<Record<string, string>>({}),
+  limit = ref(0);
+const users = computed<any[]>(() => Object.values(state.value.users)),
+  nodes = computed<any[]>(() => Object.values(state.value.nodes)),
+  live = computed<any[]>(() => state.value.live);
+const online = computed(() => new Set(live.value.map((c) => c.UID)).size);
+const count = (id: number) => live.value.filter((c) => c.UID === id).length;
+const route = (u: any) =>
+  u.Node ? state.value.nodes[u.Node]?.Name : "本机直连";
+const date = (t = Date.now()) =>
+  new Date(t + 28800000).toISOString().slice(0, 10);
+const start = ref(date(Date.now() - 6 * 86400000)),
+  end = ref(date());
+const hour = (d: string) => Date.parse(d + "T00:00:00+08:00") / 3600000;
+const fmt = (v: number) => {
+  if (!v) return "0 B";
+  const i = Math.max(0, Math.min(4, Math.floor(Math.log2(v) / 10)));
+  return +(v / 1024 ** i).toFixed(2) + " " + ["B", "KB", "MB", "GB", "TB"][i];
+};
+const duration = (t: string) => {
+  const s = Math.floor((Date.now() - Date.parse(t)) / 1000);
+  return (
+    Math.floor(s / 3600) +
+    "h " +
+    Math.floor((s % 3600) / 60) +
+    "m " +
+    (s % 60) +
+    "s"
+  );
+};
+let timer: number,
+  refreshing = false,
+  last = 0,
+  prev = [0, 0],
+  chart: ec.ECharts;
+const chartEl = ref(),
+  rates = ref([0, 0]),
+  samples: any[] = [];
+function toast(s: string) {
+  notice.value = s;
+  clearTimeout(timer);
+  timer = setTimeout(() => (notice.value = ""), 4000);
+}
+function screen(s: string) {
+  mode.value = s;
+  window.history.replaceState(null, "", s === "app" ? "/" : "/" + s);
+  panel.value = "";
+  pass.value = repeat.value = old.value = "";
+  show.value = false;
+}
+async function api(action: string, data = {}) {
+  const r = await fetch("/api/" + action, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  });
+  if (!r.ok) {
+    if (r.status === 401) screen("login");
+    throw Error(await r.text());
+  }
+  return r.json();
+}
+async function load() {
+  const r = await api("status");
+  screen(!r.ready ? "setup" : r.logged ? "app" : "login");
+  if (r.logged) {
+    await refresh();
+    cfg.value = { ...state.value.settings };
+  }
+}
+async function run(fn: () => Promise<any>) {
+  if (busy.value) return;
+  busy.value = true;
+  try {
+    await fn();
+  } catch (e: any) {
+    toast(e.message);
+  } finally {
+    busy.value = false;
+  }
+}
+async function login() {
+  if (mode.value === "setup" && pass.value !== repeat.value)
+    return toast("两次输入的密码不一致");
+  const setup = mode.value === "setup";
+  try {
+    await api(mode.value, { Name: name.value, Password: pass.value });
+  } catch (e: any) {
+    if (setup && e.message.includes("已经")) screen("login");
+    throw e;
+  }
+  if (setup) {
+    screen("login");
+    toast("初始化成功，请使用刚设置的账号登录");
+  } else {
+    page.value = 0;
+    await load();
+  }
+}
+async function stats() {
+  if (!start.value || !end.value || start.value > end.value)
+    return toast("请选择有效日期");
+  history.value = await api("history", {
+    From: hour(start.value),
+    To: hour(end.value) + 24,
+  });
+  draw();
+}
+async function refresh() {
+  if (refreshing || mode.value !== "app") return;
+  refreshing = true;
+  try {
+    const data = await api("state");
+    state.value = data;
+    const now = Date.now(),
+      v = [data.total.Up, data.total.Down];
+    if (last && now - last < 900) return;
+    rates.value = v.map((x, i) =>
+      last && now > last
+        ? Math.max(0, ((x - prev[i]) * 1000) / (now - last))
+        : 0,
+    );
+    prev = v;
+    last = now;
+    samples.push([new Date().toLocaleTimeString(), ...rates.value]);
+    if (samples.length > 60) samples.shift();
+    if (!page.value) draw();
+  } finally {
+    refreshing = false;
+  }
+}
+const summary = computed(() =>
+  page.value === 4
+    ? history.value.reduce(
+        (acc, x) => ({ Up: acc.Up + x.Up, Down: acc.Down + x.Down }),
+        { Up: 0, Down: 0 },
+      )
+    : state.value.today || { Up: 0, Down: 0 },
+);
+function group(key: string) {
+  const map = new Map();
+  for (const row of history.value) {
+    const k = key === "date" ? date(row.Hour * 3600000) : row[key];
+    const x = map.get(k) || { name: k, Up: 0, Down: 0 };
+    x.Up += row.Up;
+    x.Down += row.Down;
+    map.set(k, x);
+  }
+  return Array.from(map.values());
+}
+async function draw() {
+  await nextTick();
+  if (!chartEl.value) return;
+  if (!chart || chart.getDom() !== chartEl.value) {
+    chart?.dispose();
+    chart = ec.init(chartEl.value);
+  }
+  const a =
+    page.value === 4
+      ? group("date").map((x) => [x.name, x.Up, x.Down])
+      : samples;
+  chart.setOption({
+    animation: false,
+    color: ["#5163ec", "#0eb5a2"],
+    tooltip: { trigger: "axis", valueFormatter: fmt },
+    grid: { left: 78, right: 18, top: 16, bottom: 30 },
+    xAxis: {
+      type: "category",
+      data: a.map((v) => v[0]),
+      axisTick: { show: false },
+      axisLine: { show: false },
+      axisLabel: { color: "#8995aa" },
+    },
+    yAxis: {
+      type: "value",
+      axisLabel: { formatter: fmt, color: "#8995aa" },
+      splitLine: { lineStyle: { color: "#eef1f6" } },
+    },
+    series: ["上传", "下载"].map((name, i) => ({
+      name,
+      type: "line",
+      smooth: true,
+      showSymbol: a.length === 1,
+      areaStyle: { opacity: 0.08 },
+      data: a.map((v) => v[i + 1]),
+    })),
+  });
+}
+function go(i: number) {
+  page.value = i;
+  query.value = filter.value = "";
+  menu.value = false;
+  if (i === 4) run(stats);
+  if (i === 0) draw();
+  if (i === 6) cfg.value = { ...state.value.settings };
+}
+function open(type: string, row: any = {}) {
+  panel.value = type;
+  form.value = {
+    Enabled: true,
+    Max: 100,
+    Node: 0,
+    Cycle: "",
+    Protocol: "SOCKS5",
+    Port: 1080,
+    ...row,
+  };
+  limit.value = (row.Limit || 0) / 1073741824;
+  disconnect.value = false;
+  pass.value = repeat.value = old.value = "";
+}
+async function change(action: string, data = {}, ask = "") {
+  if (ask && !confirm(ask)) return;
+  await api(action, data);
+  panel.value = "";
+  toast("已保存");
+  await refresh();
+}
+async function save() {
+  if (panel.value === "修改密码") {
+    if (pass.value !== repeat.value) return toast("两次输入的密码不一致");
+    await api("password", { Password: pass.value, Old: old.value });
+    screen("login");
+    toast("密码已修改，请重新登录");
+    return;
+  }
+  const user = panel.value === "用户";
+  form.value.Limit = Math.round(limit.value * 1073741824);
+  await change(user ? "user" : "node", {
+    [user ? "User" : "Node"]: form.value,
+    Password: pass.value,
+    Disconnect: disconnect.value,
+  });
+}
+const rows = computed(() =>
+  [[], users.value, live.value, nodes.value, [], state.value.events, []][
+    page.value
+  ].filter(
+    (x: any) =>
+      (!filter.value ||
+        (page.value === 1 ? route(x) : x.Kind) === filter.value) &&
+      Object.values(x)
+        .join(" ")
+        .toLowerCase()
+        .includes(query.value.toLowerCase()),
+  ),
+);
+const cards = computed(() => [
+  ["用户总数", users.value.length, Users],
+  ["在线用户", online.value, Activity],
+  ["活跃连接", live.value.length, Waypoints],
+  ["启用节点", nodes.value.filter((n) => n.Enabled).length, Server],
+]);
+onMounted(() => {
+  run(load);
+  setInterval(() => refresh().catch((e) => toast(e.message)), 2000);
+  window.addEventListener("resize", () => chart?.resize());
+});
+</script>
+<template>
+  <div v-if="notice" class="toast">{{ notice }}</div>
+  <div v-if="mode !== 'app'" class="auth">
+    <section class="brand">
+      <div class="logo"><Boxes /> SocksRouter</div>
+      <div>
+        <small>SOCKS5 &nbsp; / &nbsp; ROUTING</small>
+        <h1>SOCKS 路由管理中心</h1>
+        <p>集中管理用户、代理出口与网络流量</p>
+      </div>
+      <svg class="net" viewBox="0 0 540 280" fill="none">
+        <defs>
+          <pattern
+            id="dots"
+            width="18"
+            height="18"
+            patternUnits="userSpaceOnUse"
+          >
+            <circle cx="1" cy="1" r="1" fill="#859fff" opacity=".42" />
+          </pattern>
+        </defs>
+        <rect width="540" height="280" fill="url(#dots)" />
+        <g v-for="i in [-1, 0, 1]" :key="i">
+          <path
+            :d="
+              'M58 ' +
+              (140 + i * 84) +
+              ' H120 Q145 ' +
+              (140 + i * 84) +
+              ' 170 ' +
+              (140 + i * 42) +
+              ' T220 140 H320 Q345 140 370 ' +
+              (140 + i * 42) +
+              ' T420 ' +
+              (140 + i * 84) +
+              ' H482'
+            "
+            stroke="#869fff"
+            stroke-width="2"
+          />
+          <circle
+            v-for="x in [58, 482]"
+            :cx="x"
+            :cy="140 + i * 84"
+            r="10"
+            stroke="#97afff"
+            stroke-width="5"
+            fill="#fff"
+          />
+        </g>
+        <circle
+          cx="270"
+          cy="140"
+          r="67"
+          fill="#536cf8"
+          fill-opacity=".2"
+          stroke="#829bff"
+          stroke-dasharray="4 6"
+        />
+        <rect x="225" y="95" width="90" height="90" rx="23" fill="#576df1" />
+        <Boxes x="241" y="111" :size="58" color="white" /></svg
+      ><small>SOCKSROUTER &nbsp; / &nbsp; V1.0</small>
+    </section>
+    <main>
+      <form v-if="mode" @submit.prevent="run(login)">
+        <ShieldCheck :size="36" color="#5363ed" />
+        <h2>{{ mode === "setup" ? "初始化管理员" : "欢迎回来" }}</h2>
+        <p>
+          {{
+            mode === "setup"
+              ? "首次使用，请设置唯一的管理员账号和密码。"
+              : "登录 SocksRouter 管理后台"
+          }}
+        </p>
+        <label
+          >管理员账号<input
+            required
+            autocomplete="username"
+            v-model.trim="name"
+            placeholder="请输入管理员账号"
+        /></label>
+        <label
+          >管理员密码
+          <div class="field">
+            <input
+              required
+              :autocomplete="
+                mode === 'setup' ? 'new-password' : 'current-password'
+              "
+              minlength="8"
+              :type="show ? 'text' : 'password'"
+              v-model="pass"
+              placeholder="至少 8 位密码"
+            /><button type="button" class="link" @click="show = !show">
+              <component :is="show ? EyeOff : Eye" />
+            </button></div
+        ></label>
+        <label v-if="mode === 'setup'"
+          >确认密码<input
+            required
+            type="password"
+            autocomplete="new-password"
+            v-model="repeat"
+            placeholder="再次输入密码"
+        /></label>
+        <button class="primary" :disabled="busy">
+          {{ mode === "setup" ? "完成初始化" : "登录" }} <ArrowRight />
+        </button>
+      </form>
+      <button v-else @click="run(load)">重新连接</button>
+    </main>
+  </div>
+  <div v-else class="shell">
+    <aside :class="{ expanded: menu }">
+      <div class="logo"><Boxes /> SocksRouter</div>
+      <button
+        v-for="(tab, i) in tabs"
+        :class="{ active: i === page }"
+        @click="go(i)"
+      >
+        <component :is="icons[i]" />{{ tab }}
+      </button>
+      <footer>SOCKSROUTER &nbsp; V1.0</footer>
+    </aside>
+    <main>
+      <header>
+        <button class="mobile" @click="menu = !menu"><PanelLeft /></button
+        ><b>{{ tabs[page] }}</b
+        ><span class="grow" /><span class="tag">● 运行中</span>{{ state.admin
+        }}<button
+          title="退出登录"
+          @click="
+            run(async () => {
+              await api('logout');
+              screen('login');
+            })
+          "
+        >
+          <LogOut />
+        </button>
+      </header>
+      <article>
+        <div class="row">
+          <h2>{{ tabs[page] }}</h2>
+          <span class="grow" />
+          <button
+            class="primary"
+            v-if="page === 1 || page === 3"
+            @click="open(page === 1 ? '用户' : '节点')"
+          >
+            <Plus />新增{{ page === 1 ? "用户" : "节点" }}
+          </button>
+          <template v-if="page === 4"
+            ><input type="date" v-model="start" />至<input
+              type="date"
+              v-model="end"
+            /><button class="primary" @click="run(stats)">
+              查询
+            </button></template
+          >
+        </div>
+        <div v-if="page === 0" class="cards">
+          <section v-for="(card, i) in cards">
+            <div class="row">
+              {{ card[0] }}<span class="grow" /><component :is="card[2]" />
+            </div>
+            <strong>{{ card[1] }}</strong>
+          </section>
+        </div>
+        <section v-if="page === 0 || page === 4">
+          <div class="row">
+            <h3>{{ page ? "每日流量 · 上海时间" : "实时带宽" }}</h3>
+            <span class="grow" /><b v-if="!page"
+              ><ArrowUpRight /> {{ fmt(rates[0]) }}/s</b
+            ><b v-if="!page" style="color: #049d8d"
+              ><ArrowDownLeft /> {{ fmt(rates[1]) }}/s</b
+            >
+          </div>
+          <div class="row">
+            <small
+              >{{ page ? "所选时段" : "今日" }}上传 {{ fmt(summary.Up) }}　下载
+              {{ fmt(summary.Down) }}　合计
+              {{ fmt(summary.Up + summary.Down) }}</small
+            >
+          </div>
+          <div ref="chartEl" style="height: 260px"></div>
+        </section>
+        <div v-if="page === 0 || page === 4" class="two">
+          <section
+            v-for="(title, i) in page
+              ? ['用户流量', '出口流量']
+              : ['上游节点', '近期事件']"
+          >
+            <h3>{{ title }}</h3>
+            <template v-if="!page"
+              ><div
+                class="line"
+                v-for="x in (i ? state.events : nodes).slice(0, 6)"
+              >
+                {{ i ? x.Message : x.Name }}<span class="grow" /><small>{{
+                  i ? x.Time : x.Enabled ? "已启用" : "已禁用"
+                }}</small>
+              </div>
+              <p v-if="!(i ? state.events : nodes).length">
+                暂无数据
+              </p></template
+            >
+            <table v-else>
+              <thead>
+                <tr>
+                  <th>名称</th>
+                  <th>上传</th>
+                  <th>下载</th>
+                  <th>合计</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="x in group(i ? 'Node' : 'User')">
+                  <td>{{ x.name }}</td>
+                  <td>{{ fmt(x.Up) }}</td>
+                  <td>{{ fmt(x.Down) }}</td>
+                  <td>{{ fmt(x.Up + x.Down) }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </section>
+        </div>
+        <section v-if="[1, 2, 3, 5].includes(page)">
+          <div class="row">
+            <Search /><input placeholder="搜索" v-model="query" />
+            <select v-if="page === 1 || page === 5" v-model="filter">
+              <option value="">全部{{ page === 1 ? "出口" : "类型" }}</option>
+              <option
+                v-for="v in page === 1
+                  ? ['本机直连', ...nodes.map((n) => n.Name)]
+                  : ['操作', '认证', '代理', '连接']"
+              >
+                {{ v }}
+              </option>
+            </select>
+            <span class="grow" /><small
+              >{{ page === 2 ? online + " 位用户 · " : "" }}共
+              {{ rows.length }} 条</small
+            >
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th
+                  v-for="h in {
+                    1: [
+                      '用户名',
+                      '状态',
+                      '出口',
+                      '连接',
+                      '已用 / 额度',
+                      '有效期',
+                      '操作',
+                    ],
+                    2: [
+                      '用户',
+                      '来源',
+                      '出口',
+                      '目标',
+                      '上传 / 下载',
+                      '时长',
+                      '操作',
+                    ],
+                    3: [
+                      '节点',
+                      '协议',
+                      '地址',
+                      '关联用户',
+                      '连接',
+                      '检测结果',
+                      '操作',
+                    ],
+                    5: ['时间', '类型', '事件'],
+                  }[page]"
+                >
+                  {{ h }}
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="x in rows">
+                <template v-if="page === 1"
+                  ><td>
+                    <b>{{ x.Name }}</b><small>{{ x.Note }}</small>
+                  </td>
+                  <td>
+                    <span class="tag" :class="{ off: !count(x.ID) }">{{
+                      !x.Enabled
+                        ? "禁用"
+                        : x.Expires && x.Expires < date()
+                          ? "已到期"
+                          : x.Limit && x.Used >= x.Limit
+                            ? "额度耗尽"
+                            : count(x.ID)
+                              ? "在线"
+                              : "离线"
+                    }}</span>
+                  </td>
+                  <td>{{ route(x) }}</td>
+                  <td>{{ count(x.ID) }}</td>
+                  <td>
+                    {{ fmt(x.Used) }} / {{ x.Limit ? fmt(x.Limit) : "不限" }}
+                  </td>
+                  <td>{{ x.Expires || "永久" }}</td>
+                  <td>
+                    <button class="link" @click="open('用户', x)">编辑</button
+                    ><button
+                      class="link"
+                      @click="
+                        run(() =>
+                          change(
+                            'reset',
+                            { ID: x.ID },
+                            '重置该用户的已用额度？',
+                          ),
+                        )
+                      "
+                    >
+                      重置额度</button
+                    ><button
+                      v-if="count(x.ID)"
+                      class="link"
+                      @click="
+                        run(() =>
+                          change(
+                            'kick',
+                            { User: { ID: x.ID } },
+                            '断开该用户全部连接？',
+                          ),
+                        )
+                      "
+                    >
+                      下线</button
+                    ><button
+                      class="link red"
+                      @click="
+                        run(() =>
+                          change(
+                            'deleteUser',
+                            { ID: x.ID },
+                            '删除用户 ' + x.Name + ' 并断开连接？',
+                          ),
+                        )
+                      "
+                    >
+                      删除
+                    </button>
+                  </td></template
+                >
+                <template v-if="page === 2"
+                  ><td>{{ x.User }}</td>
+                  <td>{{ x.Source }}</td>
+                  <td>{{ x.Exit }}</td>
+                  <td>{{ x.Target }}</td>
+                  <td>{{ fmt(x.Up) }} / {{ fmt(x.Down) }}</td>
+                  <td>{{ duration(x.Start) }}</td>
+                  <td>
+                    <button
+                      class="link"
+                      @click="
+                        run(() => change('kick', { ID: x.ID }, '断开此连接？'))
+                      "
+                    >
+                      断开
+                    </button>
+                  </td></template
+                >
+                <template v-if="page === 3"
+                  ><td>{{ x.Name }} {{ x.Enabled ? "" : "（禁用）" }}</td>
+                  <td>{{ x.Protocol }}</td>
+                  <td>{{ x.Host }}:{{ x.Port }}</td>
+                  <td>{{ users.filter((u) => u.Node === x.ID).length }}</td>
+                  <td>{{ live.filter((c) => c.NodeID === x.ID).length }}</td>
+                  <td>{{ results[x.ID] || "未检测" }}</td>
+                  <td>
+                    <button class="link" @click="open('节点', x)">编辑</button
+                    ><button
+                      class="link"
+                      :disabled="busy"
+                      @click="
+                        run(async () => {
+                          results[x.ID] = '检测中';
+                          try {
+                            results[x.ID] = await api('test', { ID: x.ID });
+                          } catch (e: any) {
+                            results[x.ID] = '异常';
+                            throw e;
+                          }
+                        })
+                      "
+                    >
+                      检测</button
+                    ><button
+                      class="link red"
+                      @click="
+                        run(() =>
+                          change(
+                            'deleteNode',
+                            { ID: x.ID },
+                            '删除节点 ' + x.Name + '？',
+                          ),
+                        )
+                      "
+                    >
+                      删除
+                    </button>
+                  </td></template
+                >
+                <template v-if="page === 5"
+                  ><td>{{ x.Time }}</td>
+                  <td>{{ x.Kind }}</td>
+                  <td>{{ x.Message }}</td></template
+                >
+              </tr>
+            </tbody>
+          </table>
+          <p class="empty" v-if="!rows.length">暂无记录</p>
+        </section>
+        <div v-if="page === 6" class="two">
+          <section>
+            <h3>代理设置</h3>
+            <form
+              @submit.prevent="run(() => change('settings', { Settings: cfg }))"
+            >
+              <label
+                >连接超时（秒）<input
+                  type="number"
+                  min="1"
+                  max="120"
+                  required
+                  v-model="cfg.Timeout"
+              /></label>
+              <label
+                >空闲超时（秒）<input
+                  type="number"
+                  min="5"
+                  max="86400"
+                  required
+                  v-model="cfg.Idle"
+              /></label>
+              <label
+                >全局连接上限<input
+                  type="number"
+                  min="1"
+                  max="10000"
+                  required
+                  v-model="cfg.Max"
+              /></label>
+              <label
+                ><input type="checkbox" v-model="cfg.LogTargets" />
+                记录目标地址（仅新连接）</label
+              ><button class="primary">保存设置</button>
+            </form>
+          </section>
+          <section>
+            <h3>管理员账号</h3>
+            <p>{{ state.admin }} · 唯一管理员</p>
+            <button @click="open('修改密码')"><KeyRound />修改密码</button>
+            <p>服务已运行 {{ duration(state.started) }}</p>
+          </section>
+        </div>
+      </article>
+    </main>
+    <div v-if="panel" class="overlay" @click.self="panel = ''">
+      <form class="drawer" @submit.prevent="run(save)">
+        <div class="row">
+          <h3>
+            {{
+              panel === "修改密码" ? panel : (form.ID ? "编辑" : "新增") + panel
+            }}
+          </h3>
+          <span class="grow" /><button type="button" @click="panel = ''">
+            <X />
+          </button>
+        </div>
+        <template v-if="panel === '修改密码'"
+          ><label
+            >当前密码<input type="password" required v-model="old" /></label
+          ><label
+            >新密码<input
+              type="password"
+              required
+              minlength="8"
+              v-model="pass" /></label
+          ><label
+            >确认新密码<input
+              type="password"
+              required
+              v-model="repeat" /></label
+        ></template>
+        <template v-else>
+          <label
+            >{{ panel === "用户" ? "用户名" : "节点名称"
+            }}<input required v-model.trim="form.Name"
+          /></label>
+          <template v-if="panel === '节点'">
+            <label
+              >协议<select v-model="form.Protocol">
+                <option>SOCKS5</option>
+                <option value="HTTP">HTTP CONNECT</option>
+              </select></label
+            >
+            <label
+              >服务器地址<input
+                required
+                v-model.trim="form.Host"
+                placeholder="域名或 IP" /></label
+            ><label
+              >端口<input
+                type="number"
+                required
+                min="1"
+                max="65535"
+                v-model="form.Port" /></label
+            ><label
+              >认证用户名（留空关闭认证）<input v-model="form.Login"
+            /></label>
+          </template>
+          <label
+            >密码{{ form.ID ? "（留空保持原密码）" : ""
+            }}<input
+              autocomplete="new-password"
+              type="password"
+              :required="panel === '用户' && !form.ID"
+              v-model="pass"
+          /></label>
+          <template v-if="panel === '用户'"
+            ><label
+              >代理出口<select v-model="form.Node">
+                <option :value="0">本机直连</option>
+                <option v-for="n in nodes" :value="n.ID">
+                  {{ n.Name }}{{ n.Enabled ? "" : "（禁用）" }}
+                </option>
+              </select></label
+            >
+            <small>上游不可用时拒绝连接。切换出口默认仅影响新连接。</small>
+            <label v-if="form.ID"
+              ><input type="checkbox" v-model="disconnect" />
+              保存时断开现有连接</label
+            >
+            <label
+              >额度（GB，0 不限）<input
+                type="number"
+                min="0"
+                step="any"
+                required
+                v-model="limit"
+            /></label>
+            <label
+              >额度重置<select v-model="form.Cycle">
+                <option value="">手动</option>
+                <option value="day">每天</option>
+                <option value="month">每月</option>
+              </select></label
+            >
+            <label
+              >最大连接数（0 不限）<input
+                required
+                type="number"
+                min="0"
+                v-model="form.Max"
+            /></label>
+            <label
+              >有效期至（留空永久）<input
+                type="date"
+                v-model="form.Expires" /></label
+            ><label>备注<input v-model="form.Note" /></label
+          ></template>
+          <label
+            ><input type="checkbox" v-model="form.Enabled" /> 启用{{
+              panel
+            }}</label
+          ></template
+        >
+        <button class="primary" :disabled="busy">保存</button>
+      </form>
+    </div>
+  </div>
+</template>

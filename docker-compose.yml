@@ -1,0 +1,15 @@
+services:
+  socksrouter:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "${WEB_BIND:-127.0.0.1:8080}:8080"
+      - "${SOCKS_BIND:-127.0.0.1:1080}:1080"
+    volumes:
+      - data:/data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+volumes:
+  data:

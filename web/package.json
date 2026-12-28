@@ -1,0 +1,22 @@
+{
+  "name": "socksrouter-web",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "build": "vue-tsc --noEmit && vite build"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "@vitejs/plugin-vue": "^6.1.2",
+    "echarts": "^6.1.0",
+    "lucide-vue-next": "^1.0.0",
+    "typescript": "^6.0.3",
+    "vite": "^7.3.8",
+    "vue": "^3.5.48",
+    "vue-tsc": "^3.4.5"
+  }
+}
