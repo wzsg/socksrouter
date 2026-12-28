@@ -30,6 +30,7 @@ func (a *App) handler() http.Handler {
 	must(e)
 	files := http.FileServer(http.FS(root))
 	mux := http.NewServeMux()
+	mux.Handle("/favicon.ico", files)
 	mux.HandleFunc("/api/", a.api)
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
