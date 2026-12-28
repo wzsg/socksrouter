@@ -85,6 +85,7 @@ const page = ref(currentPage()),
   menu = ref(false),
   query = ref(""),
   filter = ref(""),
+  originalNode = ref(0),
   disconnect = ref(false);
 const state = ref<any>({ users: {}, nodes: {}, live: [], events: [] }),
   form = ref<any>({}),
@@ -447,6 +448,7 @@ function open(type: string, row: any = {}, bulk = false) {
     ...row,
   };
   limit.value = (row.Limit || 0) / 1073741824;
+  originalNode.value = form.value.Node;
   disconnect.value = false;
   pass.value = repeat.value = old.value = "";
 }
@@ -1567,14 +1569,26 @@ onMounted(() => {
           </button>
           <template v-if="panel === '用户'"
             ><label
-              >代理出口<select v-model="form.Node">
+              >代理出口<select
+                v-model="form.Node"
+                @change="disconnect = !!form.ID && form.Node !== originalNode"
+              >
                 <option :value="0">本机直连</option>
                 <option v-for="n in nodes" :value="n.ID">
                   {{ n.Name }}{{ n.Enabled ? "" : "（禁用）" }}
                 </option>
               </select></label
             >
-            <small>切换出口默认仅影响新连接。上游故障默认拒绝转发。</small>
+            <label v-if="form.ID"
+              ><input type="checkbox" v-model="disconnect" />
+              保存时立即断开现有连接</label
+            >
+            <small v-if="form.ID && form.Node !== originalNode">{{
+              disconnect
+                ? "保存后客户端需要重新连接。"
+                : "现有连接继续使用旧出口，新连接使用新出口。"
+            }}</small>
+            <small>上游故障默认拒绝转发。</small>
             <label><input type="checkbox" v-model="form.UDP" /> 允许 UDP</label>
             <small v-if="form.UDP && udpStatus(form) !== '已开启'" class="red"
               >UDP {{ udpStatus(form) }}，当前只允许 TCP。</small
@@ -1600,10 +1614,6 @@ onMounted(() => {
                 required
                 v-model="form.MaxUDP"
             /></label>
-            <label v-if="form.ID"
-              ><input type="checkbox" v-model="disconnect" />
-              保存时断开现有连接</label
-            >
             <label
               >额度（GB，0 不限）<input
                 type="number"

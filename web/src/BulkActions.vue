@@ -78,6 +78,7 @@ const kind = computed(() => (props.nodesMode ? "节点" : "用户"));
 const op = ref(""),
   more = ref(false),
   target = ref<number | null>(null),
+  disconnect = ref(true),
   expiry = ref(""),
   permanent = ref(false),
   udp = ref(""),
@@ -118,6 +119,7 @@ function begin(action: string) {
   if (!op.value) chosen.value = props.selected.slice();
   op.value = action;
   target.value = null;
+  disconnect.value = true;
   expiry.value = "";
   udp.value = "";
   permanent.value = false;
@@ -184,6 +186,7 @@ async function submit() {
           IDs: [...ids.value],
           Operation: op.value === "udp" ? udp.value : op.value,
           Target: target.value,
+          Disconnect: disconnect.value,
           Expires: permanent.value ? "" : expiry.value,
         },
       },
@@ -299,9 +302,18 @@ async function submit() {
               </option>
             </select></label
           >
+          <label
+            ><input type="checkbox" v-model="disconnect" />
+            立即断开现有连接</label
+          >
           <div class="hint warn">
-            切换后将断开受影响用户的现有连接，并关闭其 UDP 故障回退。{{
-              target === 0 ? "重新连接后流量将通过本机公网 IP 出口。" : ""
+            {{
+              disconnect
+                ? "出口变更的用户需要重新连接。"
+                : "现有连接继续使用旧出口，新连接使用新出口。"
+            }}
+            切换后将关闭受影响用户的 UDP 故障回退。{{
+              target === 0 ? "新连接将通过本机公网 IP 出口。" : ""
             }}
           </div>
         </template>

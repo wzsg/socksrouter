@@ -10,10 +10,11 @@ import (
 )
 
 type BulkRequest struct {
-	IDs       []int
-	Operation string
-	Target    *int
-	Expires   *string
+	IDs        []int
+	Operation  string
+	Target     *int
+	Disconnect *bool // Omitted by older clients, which always disconnected on route changes.
+	Expires    *string
 }
 
 var bulkLabels = map[string]string{
@@ -150,7 +151,7 @@ func (a *App) bulk(nodes bool, b BulkRequest) (any, error) {
 		switch op {
 		case "route", "migrate":
 			if u.Node != *b.Target {
-				disconnect[id] = true
+				disconnect[id] = b.Disconnect == nil || *b.Disconnect
 				u.Node = *b.Target
 				u.UDPFallback = false
 			}

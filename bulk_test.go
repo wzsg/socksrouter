@@ -103,3 +103,61 @@ func TestBulkFailedSave(t *testing.T) {
 		t.Fatal("failed operation changed state")
 	}
 }
+
+func TestRouteDisconnectChoice(t *testing.T) {
+	for _, op := range []string{"user", "route", "migrate"} {
+		for _, disconnect := range []bool{false, true} {
+			name := "keep"
+			if disconnect {
+				name = "disconnect"
+			}
+			t.Run(op+"/"+name, func(t *testing.T) {
+				a := openApp(t.TempDir())
+				defer a.db.Close()
+				a.sessions["test"] = time.Now().Add(time.Hour)
+				a.Nodes[1] = Node{ID: 1, Enabled: true, UDP: true}
+				a.Nodes[2] = Node{ID: 2, Enabled: true, UDP: true}
+				a.Users[3] = User{ID: 3, Name: "alice", Node: 1, Enabled: true, UDP: true}
+				a.Users[4] = User{ID: 4, Name: "bob", Node: 2, Enabled: true, UDP: true}
+				for i, proto := range []string{"TCP", "UDP", "TCP"} {
+					client, peer := net.Pipe()
+					defer client.Close()
+					defer peer.Close()
+					uid := 3
+					if i == 2 {
+						uid = 4
+					}
+					a.live[i+1] = &Conn{ID: i + 1, UID: uid, NodeID: a.Users[uid].Node, Protocol: proto, client: client}
+				}
+				target := 2
+				action := "bulkUsers"
+				input := Input{Bulk: BulkRequest{Operation: op, IDs: []int{3, 4}, Target: &target, Disconnect: &disconnect}}
+				switch op {
+				case "migrate":
+					action = "bulkNodes"
+					input.Bulk.IDs = []int{1}
+				case "user":
+					action = "user"
+					input = Input{User: a.Users[3], Disconnect: disconnect}
+					input.User.Node = target
+				}
+				body, err := json.Marshal(input)
+				must(err)
+				r := httptest.NewRequest("POST", "/api/"+action, strings.NewReader(string(body)))
+				r.Header.Set("Content-Type", "application/json")
+				r.AddCookie(&http.Cookie{Name: "socksrouter_session", Value: "test"})
+				w := httptest.NewRecorder()
+				a.handler().ServeHTTP(w, r)
+				if w.Code != 200 || a.Users[3].Node != 2 || a.live[3].stopped {
+					t.Fatal("unexpected routing or unchanged user disconnected", w.Code)
+				}
+				for _, id := range []int{1, 2} {
+					c := a.live[id]
+					if c.stopped != disconnect || c.NodeID != 1 {
+						t.Fatalf("unexpected %s connection state", c.Protocol)
+					}
+				}
+			})
+		}
+	}
+}
