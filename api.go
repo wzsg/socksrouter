@@ -1,7 +1,6 @@
 package main
 
 import (
-	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -12,6 +11,7 @@ import (
 )
 
 type Input struct {
+	Line                string
 	Name, Password, Old string
 	User                User
 	Node                Node
@@ -128,29 +128,6 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 		}
 		ok(fmt.Sprintf("DNS 正常 · %d ms", time.Since(start).Milliseconds()))
 		return
-	case "test":
-		n, found := a.Nodes[q.ID]
-		p, e := a.secret(q.ID)
-		timeout := a.Settings.Timeout
-		if !found || e != nil {
-			fail("节点不可用")
-			return
-		}
-		a.Unlock()
-		start := time.Now()
-		c, e := dial(n, p, "example.com:443", timeout)
-		if e == nil {
-			c.SetDeadline(time.Now().Add(time.Duration(timeout) * time.Second))
-			e = tls.Client(c, &tls.Config{ServerName: "example.com"}).Handshake()
-			c.Close()
-		}
-		a.Lock()
-		if e != nil {
-			fail("检测失败，请检查节点认证及 example.com:443 可达性")
-			return
-		}
-		ok(fmt.Sprintf("连接成功 · %d ms", time.Since(start).Milliseconds()))
-		return
 	case "kick":
 		if q.ID <= 0 && q.User.ID <= 0 {
 			fail("请选择连接")
@@ -160,6 +137,13 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 		a.event("操作", "断开连接")
 		ok(true)
 		return
+	}
+	nodeAction := action == "node" || action == "importNode" || action == "test"
+	if nodeAction {
+		if e := a.prepareNode(r, action, token, &q); e != nil {
+			fail(e.Error())
+			return
+		}
 	}
 	before, _ := json.Marshal(a.Config)
 	msg := ""
@@ -265,7 +249,7 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 			disconnect = q.ID
 			msg = "删除用户 " + u.Name
 		}
-	case "node":
+	case "node", "importNode", "test":
 		n := q.Node
 		if n.Protocol != "SOCKS5" {
 			n.UDP = false
@@ -279,10 +263,6 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 		}
 		if n.RelayMode == "manual" && !validHost(n.RelayHost) || n.RelayMode != "" && n.RelayMode != "peer" && n.RelayMode != "manual" {
 			fail("请检查 UDP 中继地址")
-			return
-		}
-		if !validName(n.Name) || n.Name == "本机直连" || !validHost(n.Host) || n.Port < 1 || n.Port > 65535 || n.Protocol != "SOCKS5" && n.Protocol != "HTTP" || len(n.Login) > 255 || len(q.Password) > 255 || n.ID != 0 && a.Nodes[n.ID].ID == 0 {
-			fail("请检查节点配置")
 			return
 		}
 		for _, other := range a.Nodes {
@@ -302,7 +282,11 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 		}
 		n.HasPassword = a.Secrets[n.ID] != ""
 		a.Nodes[n.ID] = n
+		q.Node = n
 		msg = "保存节点 " + n.Name
+		if action == "test" {
+			msg = "检测节点 " + n.Name
+		}
 	case "deleteNode":
 		if a.Nodes[q.ID].ID == 0 {
 			fail("节点不存在")
@@ -345,6 +329,10 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 	}
 	if action == "password" {
 		clear(a.sessions)
+	}
+	if nodeAction {
+		ok(q.Node)
+		return
 	}
 	ok(true)
 }

@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import BatchNodes from "./BatchNodes.vue";
 import { ref, computed, onMounted, nextTick } from "vue";
 import {
+  ListPlus,
   Boxes,
   Shuffle,
   Copy,
@@ -67,7 +69,8 @@ const state = ref<any>({ users: {}, nodes: {}, live: [], events: [] }),
   cfg = ref<any>({}),
   history = ref<any[]>([]),
   udpResults = ref<Record<string, string>>({}),
-  results = ref<Record<string, string>>({}),
+  batch = ref(false),
+  testing = ref(0),
   limit = ref(0);
 const users = computed<any[]>(() => Object.values(state.value.users)),
   nodes = computed<any[]>(() => Object.values(state.value.nodes)),
@@ -133,6 +136,7 @@ function toast(s: string) {
   timer = setTimeout(() => (notice.value = ""), 4000);
 }
 function screen(s: string) {
+  batch.value = false;
   credentials.value = null;
   mode.value = s;
   window.history.replaceState(null, "", s === "app" ? "/" : "/" + s);
@@ -358,15 +362,41 @@ function open(type: string, row: any = {}) {
 }
 async function change(action: string, data = {}, ask = "") {
   if (ask && !confirm(ask)) return;
-  await api(action, data);
+  const saved = await api(action, data);
   if (action === "node") {
-    delete results.value[form.value.ID];
     delete udpResults.value[form.value.ID];
   }
   panel.value = "";
   pass.value = "";
-  toast("已保存");
+  toast(
+    saved.CheckError
+      ? "已保存 · " + saved.CheckError + (saved.Enabled ? "" : "，节点已禁用")
+      : saved.ExitIP
+        ? "已保存 · " + saved.ExitIP + " · " + (saved.Country || "国家未知")
+        : "已保存",
+  );
   await refresh();
+}
+async function retest(id: number) {
+  testing.value = id;
+  try {
+    const n = await api("test", { ID: id });
+    toast(
+      n.CheckError ||
+        [n.ExitIP, n.Country, n.Enabled ? "" : "检测通过，请编辑启用"]
+          .filter(Boolean)
+          .join(" · "),
+    );
+    await refresh();
+  } finally {
+    testing.value = 0;
+  }
+}
+const regions = new Intl.DisplayNames(["zh-CN"], { type: "region" });
+function country(n: any) {
+  return /^[A-Z]{2}$/.test(n.CountryCode)
+    ? regions.of(n.CountryCode) + " · " + n.CountryCode
+    : n.Country || "未知";
 }
 async function save() {
   if (panel.value === "修改密码") {
@@ -558,6 +588,9 @@ onMounted(() => {
         <div class="row">
           <h2>{{ tabs[page] }}</h2>
           <span class="grow" />
+          <button v-if="page === 3" @click="batch = true" :disabled="busy">
+            <ListPlus />批量新增
+          </button>
           <button
             class="primary"
             v-if="page === 1 || page === 3"
@@ -697,6 +730,7 @@ onMounted(() => {
                       '节点',
                       '协议',
                       '地址',
+                      '出口 IP / 国家',
                       '关联用户',
                       '连接',
                       '检测结果',
@@ -849,33 +883,50 @@ onMounted(() => {
                     <small>{{ x.UDP ? "支持 UDP" : "仅 TCP" }}</small>
                   </td>
                   <td>{{ x.Host }}:{{ x.Port }}</td>
+                  <td>
+                    <template v-if="x.ExitIP"
+                      ><b>{{ x.ExitIP }}</b
+                      ><small
+                        >{{ country(x) }}
+                        {{ x.CheckError ? "（上次成功）" : "" }}</small
+                      ></template
+                    ><span v-else>—</span>
+                  </td>
                   <td>{{ users.filter((u) => u.Node === x.ID).length }}</td>
                   <td>{{ live.filter((c) => c.NodeID === x.ID).length }}</td>
                   <td>
-                    TCP · {{ results[x.ID] || "未检测"
-                    }}<small v-if="x.UDP"
+                    <span v-if="testing === x.ID">检测中…</span>
+                    <span
+                      class="red"
+                      v-else-if="x.CheckError"
+                      :title="x.CheckError"
+                      style="
+                        display: block;
+                        white-space: normal;
+                        max-width: 210px;
+                      "
+                      >{{ x.CheckError }}</span
+                    >
+                    <span v-else-if="x.ExitIP" class="tag"
+                      >TCP · {{ x.LatencyMS }} ms</span
+                    ><span v-else>未检测</span>
+                    <small v-if="x.CheckError || x.ExitIP">{{
+                      new Date(x.CheckedAt).toLocaleString()
+                    }}</small>
+                    <small v-if="x.UDP"
                       >UDP · {{ udpResults[x.ID] || "未检测" }}</small
                     >
                   </td>
                   <td>
-                    <button class="link" @click="open('节点', x)">编辑</button
-                    ><button
+                    <button class="link" @click="open('节点', x)">编辑</button>
+                    <button
                       class="link"
                       :disabled="busy"
-                      @click="
-                        run(async () => {
-                          results[x.ID] = '检测中';
-                          try {
-                            results[x.ID] = await api('test', { ID: x.ID });
-                          } catch (e: any) {
-                            results[x.ID] = '异常';
-                            throw e;
-                          }
-                        })
-                      "
+                      @click="run(() => retest(x.ID))"
                     >
-                      测试 TCP</button
-                    ><button
+                      测试 TCP
+                    </button>
+                    <button
                       v-if="x.UDP"
                       class="link"
                       :disabled="busy"
@@ -1044,7 +1095,13 @@ onMounted(() => {
         </button>
       </section>
     </div>
-    <div v-if="panel" class="overlay" @click.self="panel = ''">
+    <BatchNodes
+      v-if="batch"
+      :request="api"
+      @close="batch = false"
+      @refresh="run(refresh)"
+    />
+    <div v-if="panel" class="overlay" @click.self="!busy && (panel = '')">
       <form class="drawer" @submit.prevent="run(save)">
         <div class="row">
           <h3>
@@ -1052,7 +1109,11 @@ onMounted(() => {
               panel === "修改密码" ? panel : (form.ID ? "编辑" : "新增") + panel
             }}
           </h3>
-          <span class="grow" /><button type="button" @click="panel = ''">
+          <span class="grow" /><button
+            type="button"
+            :disabled="busy"
+            @click="panel = ''"
+          >
             <X />
           </button>
         </div>
@@ -1223,7 +1284,19 @@ onMounted(() => {
             }}</label
           ></template
         >
-        <button class="primary" :disabled="busy">保存</button>
+        <small v-if="panel === '节点'"
+          >新增或修改连接信息会通过此节点访问
+          IP2Location。检测失败时保存为禁用。</small
+        >
+        <button class="primary" :disabled="busy">
+          {{
+            panel === "节点" && !form.ID
+              ? busy
+                ? "正在检测出口…"
+                : "检测并保存"
+              : "保存"
+          }}
+        </button>
       </form>
     </div>
   </div>

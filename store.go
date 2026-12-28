@@ -29,6 +29,7 @@ type User struct {
 	Limit, Used                        int64
 }
 type Node struct {
+	ExitCheck
 	UDP                         bool
 	RelayMode, RelayHost        string
 	ID, Port                    int
