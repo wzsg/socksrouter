@@ -140,13 +140,16 @@ func (a *App) prepareNode(r *http.Request, action, token string, q *Input) error
 		if e != nil {
 			return e
 		}
-		n = Node{Host: host, Port: port, Login: login, Protocol: n.Protocol, Enabled: true, UDP: n.UDP}
+		n = Node{ProviderID: n.ProviderID, Host: host, Port: port, Login: login, Protocol: n.Protocol, Enabled: true, UDP: n.UDP}
 		q.Clear = false
 		q.Password = pw
 		n.Name, e = a.importName(n)
 		if e != nil {
 			return e
 		}
+	}
+	if !a.providerExists(n.ProviderID) {
+		return errors.New("供应商不存在，请重新选择")
 	}
 	old := a.Nodes[n.ID]
 	if !validName(n.Name) || n.Name == "本机直连" || !validHost(n.Host) || n.Port < 1 || n.Port > 65535 || n.Protocol != "HTTP" && n.Protocol != "SOCKS5" || len(n.Login) > 255 || len(q.Password) > 255 || n.ID != 0 && old.ID == 0 {

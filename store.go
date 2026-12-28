@@ -29,6 +29,7 @@ type User struct {
 	Limit, Used                        int64
 }
 type Node struct {
+	ProviderID int
 	ExitCheck
 	UDP                         bool
 	RelayMode, RelayHost        string
@@ -104,6 +105,13 @@ func openApp(dir string) *App {
 	must(e)
 	db.SetMaxOpenConns(1)
 	_, e = db.Exec(`PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=WAL;
+ CREATE TABLE IF NOT EXISTS providers(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ name TEXT NOT NULL CHECK(trim(name) <> ''),
+ website TEXT NOT NULL CHECK(trim(website) <> ''),
+ account TEXT NOT NULL DEFAULT '',
+ password BLOB NOT NULL DEFAULT '',
+ note TEXT NOT NULL DEFAULT '');
  CREATE TABLE IF NOT EXISTS config(id INTEGER PRIMARY KEY CHECK(id=1), body BLOB NOT NULL);
  CREATE TABLE IF NOT EXISTS udp_traffic(hour INTEGER,user TEXT,node TEXT,up INTEGER,down INTEGER,PRIMARY KEY(hour,user,node));
  CREATE TABLE IF NOT EXISTS traffic(hour INTEGER,user TEXT,node TEXT,up INTEGER,down INTEGER,PRIMARY KEY(hour,user,node));`)
@@ -120,8 +128,10 @@ func openApp(dir string) *App {
 		a.Settings.MaxUDP = a.pool.capacity()
 	}
 	path := dir + "/master.key"
+	var hasProviderSecrets bool
+	must(db.QueryRow("SELECT EXISTS(SELECT 1 FROM providers WHERE length(password)>0)").Scan(&hasProviderSecrets))
 	key, e := os.ReadFile(path)
-	if errors.Is(e, os.ErrNotExist) && len(a.Secrets) == 0 {
+	if errors.Is(e, os.ErrNotExist) && len(a.Secrets) == 0 && !hasProviderSecrets {
 		key = random(32)
 		e = os.WriteFile(path, key, 0600)
 	}

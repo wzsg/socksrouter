@@ -3,10 +3,12 @@ import { computed, ref } from "vue";
 import { X, ListPlus } from "lucide-vue-next";
 
 const props = defineProps<{
+  providers: { ID: number; Name: string }[];
   request: (action: string, data: any) => Promise<any>;
 }>();
 const emit = defineEmits(["close", "refresh"]);
 const text = ref(""),
+  providerID = ref(0),
   protocol = ref("SOCKS5"),
   udp = ref(false),
   running = ref(false),
@@ -39,6 +41,7 @@ async function submit() {
   running.value = true;
   stop.value = false;
   const node = {
+    ProviderID: providerID.value,
     Protocol: protocol.value,
     UDP: protocol.value === "SOCKS5" && udp.value,
   };
@@ -106,6 +109,12 @@ async function submit() {
         </button>
       </div>
       <form v-if="!rows.length" @submit.prevent="submit">
+        <label
+          >代理供应商<select v-model="providerID">
+            <option :value="0">未关联</option>
+            <option v-for="p in providers" :value="p.ID">{{ p.Name }}</option>
+          </select></label
+        >
         <label
           >代理协议<select v-model="protocol">
             <option>SOCKS5</option>

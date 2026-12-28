@@ -11,6 +11,7 @@ import (
 )
 
 type Input struct {
+	Provider            Provider
 	Line                string
 	Name, Password, Old string
 	User                User
@@ -78,7 +79,36 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 		delete(a.sessions, token)
 		ok(true)
 		return
+	case "provider":
+		id, e := a.saveProvider(q)
+		if e != nil {
+			fail(e.Error())
+			return
+		}
+		ok(id)
+		return
+	case "deleteProvider":
+		if e := a.deleteProvider(q.ID); e != nil {
+			fail(e.Error())
+			return
+		}
+		ok(true)
+		return
+	case "providerPassword":
+		password, e := a.providerPassword(q.ID)
+		if e != nil {
+			fail("供应商不存在或密码无法读取")
+			return
+		}
+		a.event("操作", fmt.Sprintf("查看代理供应商密码 #%d", q.ID))
+		ok(password)
+		return
 	case "state":
+		providers, e := a.providers()
+		if e != nil {
+			fail("读取代理供应商失败")
+			return
+		}
 		live := []Conn{}
 		for _, v := range a.live {
 			if v.remote != nil {
@@ -86,7 +116,7 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		tcp, udp := a.today("TCP"), a.today("UDP")
-		ok(map[string]any{"today": Count{tcp.Up + udp.Up, tcp.Down + udp.Down}, "todayTCP": tcp, "todayUDP": udp, "udpInfo": a.udpInfo(), "capacity": a.pool.capacity(), "total": a.total, "admin": a.Admin, "users": a.Users, "nodes": a.Nodes, "settings": a.Settings, "live": live, "events": a.Events, "started": a.started})
+		ok(map[string]any{"today": Count{tcp.Up + udp.Up, tcp.Down + udp.Down}, "todayTCP": tcp, "todayUDP": udp, "udpInfo": a.udpInfo(), "capacity": a.pool.capacity(), "total": a.total, "admin": a.Admin, "users": a.Users, "nodes": a.Nodes, "providers": providers, "settings": a.Settings, "live": live, "events": a.Events, "started": a.started})
 		return
 	case "credentials":
 		u, found := a.Users[q.ID]
@@ -251,6 +281,10 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 		}
 	case "node", "importNode", "test":
 		n := q.Node
+		if !a.providerExists(n.ProviderID) {
+			fail("供应商不存在，请重新选择")
+			return
+		}
 		if n.Protocol != "SOCKS5" {
 			n.UDP = false
 		}

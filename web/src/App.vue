@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import Providers from "./Providers.vue";
 import BatchNodes from "./BatchNodes.vue";
 import { ref, computed, onMounted, nextTick } from "vue";
 import {
+  Building2,
   ListPlus,
   Boxes,
   Shuffle,
@@ -40,6 +42,7 @@ const tabs = [
   "流量统计",
   "系统日志",
   "系统设置",
+  "代理供应商",
 ];
 const icons = [
   LayoutDashboard,
@@ -49,6 +52,7 @@ const icons = [
   ChartNoAxesCombined,
   Logs,
   Settings,
+  Building2,
 ];
 const paths = [
   "/",
@@ -58,6 +62,7 @@ const paths = [
   "/traffic",
   "/logs",
   "/settings",
+  "/providers",
 ];
 function currentPage() {
   const path =
@@ -88,6 +93,15 @@ const state = ref<any>({ users: {}, nodes: {}, live: [], events: [] }),
   batch = ref(false),
   testing = ref(0),
   limit = ref(0);
+const providers = computed<any[]>(() =>
+  Object.values(state.value.providers || {}),
+);
+const providerName = (id: number) =>
+  state.value.providers?.[id]?.Name || "未关联";
+function showProviderNodes(id: number) {
+  go(3);
+  filter.value = String(id);
+}
 const users = computed<any[]>(() => Object.values(state.value.users)),
   nodes = computed<any[]>(() => Object.values(state.value.nodes)),
   live = computed<any[]>(() => state.value.live);
@@ -375,6 +389,7 @@ function open(type: string, row: any = {}) {
   form.value = {
     Enabled: true,
     Max: 100,
+    ProviderID: 0,
     UDP: type === "用户" && state.value.settings.DefaultUDP,
     MaxUDP: 0,
     RelayMode: "",
@@ -462,8 +477,13 @@ const rows = computed(() =>
   ].filter(
     (x: any) =>
       (!filter.value ||
-        (page.value === 1 ? route(x) : x.Kind) === filter.value) &&
+        (page.value === 1
+          ? route(x)
+          : page.value === 3
+            ? String(x.ProviderID || 0)
+            : x.Kind) === filter.value) &&
       Object.values(x)
+        .concat(page.value === 3 ? providerName(x.ProviderID) : "")
         .join(" ")
         .toLowerCase()
         .includes(query.value.toLowerCase()),
@@ -606,11 +626,12 @@ onMounted(() => {
     <aside :class="{ expanded: menu }">
       <div class="logo"><Boxes /> SocksRouter</div>
       <button
-        v-for="(tab, i) in tabs"
+        v-for="i in [0, 1, 2, 3, 7, 4, 5, 6]"
+        :key="i"
         :class="{ active: i === page }"
         @click="go(i)"
       >
-        <component :is="icons[i]" />{{ tab }}
+        <component :is="icons[i]" />{{ tabs[i] }}
       </button>
       <footer>SOCKSROUTER &nbsp; V1.1</footer>
     </aside>
@@ -732,9 +753,29 @@ onMounted(() => {
             </table>
           </section>
         </div>
+        <Providers
+          v-if="page === 7"
+          :items="providers"
+          :nodes="nodes"
+          :request="api"
+          @refresh="refresh().catch((e) => toast(e.message))"
+          @notice="toast"
+          @nodes="showProviderNodes"
+        />
         <section v-if="[1, 2, 3, 5].includes(page)">
           <div class="row">
             <Search /><input placeholder="搜索" v-model="query" />
+            <select
+              v-if="page === 3"
+              v-model="filter"
+              aria-label="按供应商筛选"
+            >
+              <option value="">全部供应商</option>
+              <option value="0">未关联</option>
+              <option v-for="p in providers" :value="String(p.ID)">
+                {{ p.Name }}
+              </option>
+            </select>
             <select v-if="page === 1 || page === 5" v-model="filter">
               <option value="">全部{{ page === 1 ? "出口" : "类型" }}</option>
               <option
@@ -775,6 +816,7 @@ onMounted(() => {
                     ],
                     3: [
                       '节点',
+                      '代理供应商',
                       '协议',
                       '地址',
                       '出口 IP / 国家',
@@ -925,6 +967,7 @@ onMounted(() => {
                 >
                 <template v-if="page === 3"
                   ><td>{{ x.Name }} {{ x.Enabled ? "" : "（禁用）" }}</td>
+                  <td>{{ providerName(x.ProviderID) }}</td>
                   <td>
                     {{ x.Protocol }}
                     <small>{{ x.UDP ? "支持 UDP" : "仅 TCP" }}</small>
@@ -1152,6 +1195,7 @@ onMounted(() => {
     <BatchNodes
       v-if="batch"
       :request="api"
+      :providers="providers"
       @close="batch = false"
       @refresh="run(refresh)"
     />
@@ -1200,6 +1244,14 @@ onMounted(() => {
             }}<input required v-model.trim="form.Name"
           /></label>
           <template v-if="panel === '节点'">
+            <label
+              >代理供应商<select v-model="form.ProviderID">
+                <option :value="0">未关联</option>
+                <option v-for="p in providers" :value="p.ID">
+                  {{ p.Name }}
+                </option>
+              </select></label
+            >
             <label
               >协议<select v-model="form.Protocol">
                 <option>SOCKS5</option>
