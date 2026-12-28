@@ -50,7 +50,23 @@ const icons = [
   Logs,
   Settings,
 ];
-const page = ref(0),
+const paths = [
+  "/",
+  "/users",
+  "/connections",
+  "/upstreams",
+  "/traffic",
+  "/logs",
+  "/settings",
+];
+function currentPage() {
+  const path =
+    location.pathname === "/login"
+      ? new URLSearchParams(location.search).get("next") || "/"
+      : location.pathname;
+  return Math.max(0, paths.indexOf(path));
+}
+const page = ref(currentPage()),
   mode = ref(""),
   name = ref(""),
   pass = ref(""),
@@ -139,7 +155,12 @@ function screen(s: string) {
   batch.value = false;
   credentials.value = null;
   mode.value = s;
-  window.history.replaceState(null, "", s === "app" ? "/" : "/" + s);
+  const path = paths[page.value];
+  const authPath =
+    s === "login" && page.value
+      ? "/login?next=" + encodeURIComponent(path)
+      : "/" + s;
+  window.history.replaceState(null, "", s === "app" ? path : authPath);
   panel.value = "";
   pass.value = repeat.value = old.value = "";
   show.value = false;
@@ -158,10 +179,12 @@ async function api(action: string, data = {}) {
 }
 async function load() {
   const r = await api("status");
+  page.value = currentPage();
   screen(!r.ready ? "setup" : r.logged ? "app" : "login");
   if (r.logged) {
     await refresh();
     cfg.value = { ...state.value.settings };
+    if (page.value === 4) await stats();
   }
 }
 async function run(fn: () => Promise<any>) {
@@ -189,7 +212,6 @@ async function login() {
     screen("login");
     toast("初始化成功，请使用刚设置的账号登录");
   } else {
-    page.value = 0;
     await load();
   }
 }
@@ -290,11 +312,18 @@ async function draw() {
     })),
   });
 }
-function go(i: number) {
+function go(i: number, push = true) {
+  if (push && paths[i] !== location.pathname)
+    window.history.pushState(null, "", paths[i]);
+  panel.value = "";
+  batch.value = false;
+  credentials.value = null;
+  pass.value = repeat.value = old.value = "";
+
   page.value = i;
   query.value = filter.value = "";
   menu.value = false;
-  if (i === 4) run(stats);
+  if (i === 4) stats().catch((e) => toast(e.message));
   if (i === 0) draw();
   if (i === 6) cfg.value = { ...state.value.settings };
 }
@@ -392,6 +421,19 @@ async function retest(id: number) {
     testing.value = 0;
   }
 }
+const flags = import.meta.glob<string>(
+  "/node_modules/flag-icons/flags/4x3/*.svg",
+  {
+    eager: true,
+    import: "default",
+    query: "?url&no-inline",
+  },
+);
+function flagURL(code?: string) {
+  return code && /^[a-z]{2}$/i.test(code)
+    ? flags["/node_modules/flag-icons/flags/4x3/" + code.toLowerCase() + ".svg"]
+    : undefined;
+}
 const regions = new Intl.DisplayNames(["zh-CN"], { type: "region" });
 function country(n: any) {
   return /^[A-Z]{2}$/.test(n.CountryCode)
@@ -439,6 +481,11 @@ const cards = computed(() => [
 ]);
 onMounted(() => {
   run(load);
+  window.addEventListener("popstate", () => {
+    if (mode.value === "app" && paths.includes(location.pathname))
+      go(currentPage(), false);
+    else load().catch((e) => toast(e.message));
+  });
   setInterval(() => refresh().catch((e) => toast(e.message)), 2000);
   window.addEventListener("resize", () => chart?.resize());
 });
@@ -886,8 +933,15 @@ onMounted(() => {
                   <td>
                     <template v-if="x.ExitIP"
                       ><b>{{ x.ExitIP }}</b
-                      ><small
-                        >{{ country(x) }}
+                      ><small class="exit-country"
+                        ><img
+                          v-if="flagURL(x.CountryCode)"
+                          :src="flagURL(x.CountryCode)"
+                          width="20"
+                          height="15"
+                          alt=""
+                          loading="lazy"
+                        />{{ country(x) }}
                         {{ x.CheckError ? "（上次成功）" : "" }}</small
                       ></template
                     ><span v-else>—</span>

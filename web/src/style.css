@@ -445,3 +445,13 @@ td .link svg {
   width: 15px;
   height: 15px;
 }
+.exit-country {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+.exit-country img {
+  border-radius: 2px;
+  box-shadow: 0 0 0 1px #18244020;
+}
