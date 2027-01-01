@@ -468,9 +468,13 @@ async function copy(value: string) {
           ><input type="checkbox" v-model="edit.RequireApproval" />
           提交变更前需网页管理员审批</label
         >
-        <small
-          >密钥无法管理其他密钥或导出密码。节点检测会访问外部检测服务。</small
-        >
+        <small v-if="edit.Scopes.includes('providers:write') && !edit.Scopes.includes('nodes:write')">
+          关联或解绑节点还需勾选「新增及修改节点」。
+        </small>
+        <small v-if="edit.Scopes.includes('providers:delete')" class="red">
+          可永久删除未关联节点的供应商及其已保存的账号、密码和备注。
+        </small>
+        <small>密钥无法管理其他密钥或导出密码。节点检测会访问外部检测服务。</small>
         <p class="red" v-if="error" role="alert">{{ error }}</p>
         <button class="primary" :disabled="busy || !edit.Scopes.length">
           {{ edit.ID ? "保存修改" : "创建并显示密钥" }}

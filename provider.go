@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/url"
@@ -47,20 +48,38 @@ func (a *App) providerPassword(id int) (string, error) {
 	return string(plain), err
 }
 
-// The caller holds the same lock used for node changes, including deletion checks.
-func (a *App) saveProvider(q Input) (int, error) {
-	p := q.Provider
+func normalizeProvider(p *Provider) error {
 	p.Name = strings.TrimSpace(p.Name)
 	p.Website = strings.TrimSpace(p.Website)
 	if !validName(p.Name) || p.Website == "" {
-		return 0, errors.New("名称和网址必填")
+		return errors.New("名称和网址必填")
 	}
 	if !strings.Contains(p.Website, "://") {
 		p.Website = "https://" + p.Website
 	}
 	u, e := url.Parse(p.Website)
 	if e != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") || strings.ContainsAny(p.Website, "\r\n\t\\ ") {
-		return 0, errors.New("请输入有效的 HTTP 或 HTTPS 网址")
+		return errors.New("请输入有效的 HTTP 或 HTTPS 网址")
+	}
+	return nil
+}
+
+// Web and MCP callers hold App.Lock. MCP edits and their audit record must
+// commit together, even though providers live outside the config document.
+func (a *App) commitProvider(tx *sql.Tx, id int) error {
+	if a.commitAudit != nil {
+		a.commitAudit.Target += fmt.Sprintf(" provider_id=%d", id)
+		if err := recordAudit(tx, *a.commitAudit); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (a *App) saveProvider(q Input) (int, error) {
+	p := q.Provider
+	if err := normalizeProvider(&p); err != nil {
+		return 0, err
 	}
 	if !a.providerExists(p.ID) {
 		return 0, errors.New("供应商不存在")
@@ -95,7 +114,7 @@ func (a *App) saveProvider(q Input) (int, error) {
 			return 0, e
 		}
 	}
-	if e = tx.Commit(); e != nil {
+	if e = a.commitProvider(tx, p.ID); e != nil {
 		return 0, e
 	}
 	a.event("操作", "保存代理供应商 "+p.Name)
@@ -110,9 +129,17 @@ func (a *App) deleteProvider(id int) error {
 	if id <= 0 || !a.providerExists(id) {
 		return errors.New("供应商不存在")
 	}
-	_, e := a.db.Exec("DELETE FROM providers WHERE id=?", id)
-	if e == nil {
-		a.event("操作", fmt.Sprintf("删除代理供应商 #%d", id))
+	tx, err := a.db.Begin()
+	if err != nil {
+		return err
 	}
-	return e
+	defer tx.Rollback()
+	if _, err = tx.Exec("DELETE FROM providers WHERE id=?", id); err != nil {
+		return err
+	}
+	if err = a.commitProvider(tx, id); err != nil {
+		return err
+	}
+	a.event("操作", fmt.Sprintf("删除代理供应商 #%d", id))
+	return nil
 }

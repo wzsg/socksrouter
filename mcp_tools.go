@@ -23,13 +23,13 @@ type toolSpec struct {
 func (s *toolSpec) visible(k keyInfo) bool {
 	if s.name == "apply_change" {
 		for _, other := range toolsByName {
-			if other.write && k.can(other.scope) {
+			if other.write && other.visible(k) {
 				return true
 			}
 		}
 		return false
 	}
-	return k.can(s.scope)
+	return k.can(s.scope) && (s.name != "set_node_provider" || k.can("nodes:write"))
 }
 
 var toolsByName = make(map[string]*toolSpec)
@@ -40,8 +40,9 @@ func init() {
 	flag := obj{"type": "boolean"}
 	fields := obj{
 		"id": positive, "node_id": nonnegative, "group_id": nonnegative, "source_node_id": positive, "target_node_id": nonnegative,
-		"user_ids": obj{"type": "array", "minItems": 1, "maxItems": 100, "uniqueItems": true, "items": positive},
-		"page":     positive, "page_size": obj{"type": "integer", "minimum": 1, "maximum": 100},
+		"user_ids":    obj{"type": "array", "minItems": 1, "maxItems": 100, "uniqueItems": true, "items": positive},
+		"provider_id": nonnegative, "website": obj{"type": "string", "minLength": 1, "maxLength": 2048},
+		"page": positive, "page_size": obj{"type": "integer", "minimum": 1, "maximum": 100},
 		"days":            obj{"type": "integer", "minimum": 1, "maximum": 31},
 		"count":           obj{"type": "integer", "minimum": 1, "maximum": 100},
 		"max_connections": nonnegative, "limit_bytes": obj{"type": "integer", "minimum": 0, "maximum": 9007199254740991},
@@ -49,6 +50,7 @@ func init() {
 		"protocol":            obj{"type": "string", "enum": []string{"SOCKS5", "HTTP"}},
 		"disconnect_existing": flag, "udp": flag, "enabled": flag, "online": flag,
 	}
+	fields["node_ids"] = fields["user_ids"]
 	for _, k := range []string{"name", "display_name", "query", "expires", "host", "plan_id"} {
 		fields[k] = obj{"type": "string", "maxLength": 100}
 	}
@@ -80,13 +82,18 @@ func init() {
 	add("get_overview", "system:read", "查询服务启动时间、在线数及上海时间今日流量（字节）", "", false)
 	add("list_users", "users:read", "按名称、分组、节点、在线及启用状态查询用户，默认每页 50 条", "query group_id node_id enabled online page page_size", false)
 	add("get_user", "users:read", "按 ID 查用户配置与配额，不返回密码", "!id", false)
-	add("list_nodes", "nodes:read", "查询节点和最近检测结果，不返回认证信息", "query enabled page page_size", false)
+	add("list_nodes", "nodes:read", "查询节点和最近检测结果。按 provider_id 筛选供应商，0 表示未关联。包含停用节点，不返回认证信息", "query enabled provider_id page page_size", false)
 	add("get_node", "nodes:read", "查询指定上游代理节点", "!id", false)
 	add("get_node_users", "users:read", "按节点 ID 列出关联用户", "!node_id page page_size", false)
 	add("list_groups", "groups:read", "查询用户分组及人数", "page page_size", false)
 	add("list_routes", "routes:read", "列出用户 ID 与节点 ID 的映射，0 表示直连", "node_id page page_size", false)
 	add("list_sessions", "sessions:read", "查询在线会话，不含来源及访问目标", "page page_size", false)
-	add("list_providers", "providers:read", "查询供应商 ID、名称与关联节点数", "page page_size", false)
+	add("list_providers", "providers:read", "按名称模糊查询供应商 ID、名称与关联节点数，使用 list_nodes 的 provider_id 查看节点", "query page page_size", false)
+	add("get_provider", "providers:read", "查询指定供应商的名称、公开网址和关联节点数，不返回账号、密码和备注", "!id", false)
+	add("create_provider", "providers:write", "新增供应商，提供名称和公开网址。不要传凭据、查询参数或片段", "!name !website", true)
+	add("update_provider", "providers:write", "按 ID 修改供应商名称或公开网址，保留账号、密码、备注和节点关联", "!id name website", true)
+	add("delete_provider", "providers:delete", "永久删除无关联节点的供应商及其私有资料。先核对 ID 和影响", "!id", true)
+	add("set_node_provider", "providers:write", "为 1–100 个节点指定或更换供应商，provider_id 为 0 时解除关联。保持启用状态、用户路由及连接不变", "!node_ids !provider_id", true)
 	add("get_traffic", "traffic:read", "按协议汇总最近若干自然日流量，默认今天，上海时间，字节", "days", false)
 	add("get_logs", "logs:read", "最新系统事件时间和分类，省略自由文本及访问目标", "page page_size", false)
 	add("test_node", "nodes:test", "通过已登记节点访问固定 IP2Location 检测出口，不修改配置，限并发", "!id", false)
@@ -96,8 +103,8 @@ func init() {
 	add("update_user", "users:write", "仅变更给出的字段。expires 为空串取消到期，额度字节数和连接上限为 0 时不限", "!id display_name group_id limit_bytes max_connections expires udp enabled", true)
 	add("disable_user", "users:write", "禁用用户并断开全部会话", "!id", true)
 	add("reset_quota", "users:quota", "重置用户当前周期用量，保留历史", "!id", true)
-	add("create_node", "nodes:write", "创建停用的无认证上游节点，host 必须是公网 IP。凭据在网页填入", "!name !host !port !protocol", true)
-	add("update_node", "nodes:write", "改名或启停节点，禁用会断开关联连接，不改变地址或凭据", "!id name enabled", true)
+	add("create_node", "nodes:write", "创建停用的无认证上游节点，host 必须是公网 IP。凭据在网页填入。指定 provider_id 需 providers:write", "!name !host !port !protocol provider_id", true)
+	add("update_node", "nodes:write", "改名、启停或关联供应商。provider_id 需 providers:write，0 表示解除。仅禁用会断开连接，不改变地址或凭据", "!id name enabled provider_id", true)
 	add("disconnect_session", "sessions:kick", "只断开指定会话，不禁用账号", "!id", true)
 	const route = "!user_ids !target_node_id !disconnect_existing"
 	add("switch_route", "routes:write", "切换 1–100 个用户的出口；0 表示直连，切换会关闭这些用户的 UDP 回退", route, true)
@@ -160,7 +167,7 @@ func (a *App) readTool(action string, q obj, k keyInfo) (any, error) {
 	case "list_nodes", "get_node":
 		for _, id := range sortedIDs(a.Nodes) {
 			n := a.Nodes[id]
-			if !filter("enabled", n.Enabled) || !match(n.Name+" "+n.Country) {
+			if !filter("provider_id", float64(n.ProviderID)) || !filter("enabled", n.Enabled) || !match(n.Name+" "+n.Country) {
 				continue
 			}
 			row := obj{"id": id, "name": n.Name, "host": n.Host, "port": n.Port, "protocol": n.Protocol, "enabled": n.Enabled, "udp": n.UDP, "provider_id": n.ProviderID, "country": n.Country, "exit_ip": n.ExitIP, "checked_at": n.CheckedAt, "last_check_failed": n.CheckError != ""}
@@ -184,7 +191,7 @@ func (a *App) readTool(action string, q obj, k keyInfo) (any, error) {
 		for _, id := range sortedIDs(a.Groups) {
 			rows = append(rows, obj{"id": id, "name": a.Groups[id].Name, "users": counts[id]})
 		}
-	case "list_providers":
+	case "list_providers", "get_provider":
 		p, err := a.providers()
 		if err != nil {
 			return nil, errors.New("供应商读取失败")
@@ -194,7 +201,15 @@ func (a *App) readTool(action string, q obj, k keyInfo) (any, error) {
 			counts[n.ProviderID]++
 		}
 		for _, id := range sortedIDs(p) {
-			rows = append(rows, obj{"id": id, "name": p[id].Name, "nodes": counts[id]})
+			if !match(p[id].Name) {
+				continue
+			}
+			row := obj{"id": id, "name": p[id].Name, "nodes": counts[id]}
+			if action == "get_provider" && id == num(q, "id") {
+				row["website"] = publicProviderWebsite(p[id].Website)
+				return row, nil
+			}
+			rows = append(rows, row)
 		}
 	case "get_logs":
 		for _, e := range a.Events {
@@ -222,7 +237,7 @@ func (a *App) readTool(action string, q obj, k keyInfo) (any, error) {
 	default:
 		return nil, errors.New("未知操作")
 	}
-	if action == "get_user" || action == "get_node" {
+	if action == "get_user" || action == "get_node" || action == "get_provider" {
 		return nil, errors.New("记录不存在")
 	}
 	return pageOf(rows, q), nil

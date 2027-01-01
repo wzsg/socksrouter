@@ -209,7 +209,7 @@ func (g *mcpGateway) call(ctx context.Context, k keyInfo, ev auditEntry, s *tool
 
 func targetSummary(args map[string]any) string {
 	var parts []string
-	for _, key := range []string{"id", "user_ids", "target_node_id", "source_node_id", "node_id", "group_id", "disconnect_existing", "count", "enabled", "protocol", "days", "limit_bytes", "expires", "max_connections", "udp"} {
+	for _, key := range []string{"id", "user_ids", "target_node_id", "source_node_id", "node_id", "node_ids", "provider_id", "group_id", "disconnect_existing", "count", "enabled", "protocol", "days", "limit_bytes", "expires", "max_connections", "udp"} {
 		if v, ok := args[key]; ok {
 			if key == "expires" && v != "" {
 				if _, err := time.Parse(time.DateOnly, str(args, key)); err != nil {

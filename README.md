@@ -179,3 +179,22 @@ approval_mode = "prompt"
 - 创建、修改、停用用户，重置用量，新增和修改节点，断开会话及变更出口时，工具先返回影响范围和 plan_id。切换出口需明确 disconnect_existing，直连另需 routes:direct。批量创建或迁移每次不超过 100 名用户。启用网页审批时，管理员先在「审批」核对参数及影响并批准，随后原客户端调用 apply_change 提交。批准本身不会改变配置。每个计划限原密钥使用一次，5 分钟过期，重启失效。发生超时先查审计和当前状态，不要盲目重新发起。
 - 审计包含密钥 ID、请求编号、来源、时间、操作、目标摘要及结果。配置写入和对应审计同一事务提交。保留最近约 10000 条，匿名失败记录有限流保护。审计不含完整令牌、密码或原始请求。请限制数据库卷和备份的访问。当前无密码导出、删除用户、修改系统设置或授予自身权限的 MCP 工具。
 - 数据库只新增 mcp_keys、mcp_audit 及其索引。升级前停服备份整个数据卷。回滚至旧镜像会关闭 MCP 入口，但保留新表。回滚后再升级时，先检查原有密钥是否仍应有效。
+
+### 通过 MCP 管理上游代理供应商
+
+在「API 与 MCP」中编辑需要授权的密钥。升级不会自动增加已有密钥的权限。编辑密钥后请刷新客户端工具列表。
+
+| 操作 | MCP 工具 | 所需权限 |
+| --- | --- | --- |
+| 按名称搜索、查看公开网址和关联节点数量 | `list_providers`（可选 `query`）、`get_provider`（`id`） | `providers:read` |
+| 按供应商筛选节点，传 0 查看未关联的节点 | `list_nodes` 的 `provider_id` | `nodes:read` |
+| 新增或修改名称和公开网址 | `create_provider`、`update_provider` | `providers:write` |
+| 批量关联、更换供应商或解绑 | `set_node_provider` | `providers:write` 和 `nodes:write` |
+| 增改节点时一并指定供应商 | `create_node`、`update_node` 的 `provider_id` | `nodes:write`，传入 `provider_id` 时还需 `providers:write` |
+| 永久删除没有关联节点的供应商 | `delete_provider`（`id`） | `providers:delete` |
+
+新增供应商传入 `name` 和 `website`，例如 `{"name":"示例供应商","website":"https://example.org"}`。修改时使用 `id` 并只传要更新的字段。名称忽略大小写查重。请使用公开的 HTTP 或 HTTPS 网址，省略协议时默认 HTTPS。不要传入凭据、查询参数或片段。账号、密码和备注仅在管理员网页维护，更新公开资料时会保留这些字段。
+
+用 `list_nodes` 核对节点 ID，再用 `set_node_provider` 预览，例如 `{"node_ids":[12,15],"provider_id":3}`。一次可选 1–100 个不同节点，目标传 0 可解绑。仅更改关联不会启停节点、切换出口或断开连接。任何一个 ID 无效时整批拒绝。供应商仍关联任何节点（包括已停用的节点）时不能删除。删除供应商会一并清除其私有资料。
+
+所有写操作都需要核对预览后，用同一把密钥调用 `apply_change`。若启用网页审批，需先在后台审批。供应商和节点关联变更会与对应的审计记录一起提交。

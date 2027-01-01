@@ -173,6 +173,10 @@ func (a *App) describe(k keyInfo, p *changePlan) error {
 		return nil
 	}
 	switch op {
+	case "create_provider", "update_provider", "delete_provider":
+		return a.describeProvider(k, p)
+	case "set_node_provider":
+		return a.describeProviderLinks(k, p)
 	case "create_user", "batch_create_users":
 		if err := target(num(q, "node_id")); err != nil {
 			return err
@@ -244,6 +248,15 @@ func (a *App) describe(k keyInfo, p *changePlan) error {
 			return errors.New("连接已结束")
 		}
 	case "create_node", "update_node":
+		if q["provider_id"] != nil {
+			provider, err := a.linkTarget(k, num(q, "provider_id"))
+			if err != nil {
+				return err
+			}
+			impact["provider_id"] = provider.ID
+			impact["previous_provider_id"] = a.Nodes[id].ProviderID
+			snapshot = append(snapshot, provider.ID, provider.Name)
+		}
 		if op == "create_node" {
 			ip, err := netip.ParseAddr(str(q, "host"))
 			if err != nil || ip.Zone() != "" || !public(ip) {
@@ -319,6 +332,8 @@ func (a *App) applyPlan(p *changePlan) (any, error) {
 	id := num(q, "id")
 	result := obj{"operation": op, "applied": true, "impact": p.Impact}
 	switch op {
+	case "create_provider", "update_provider", "delete_provider":
+		return a.applyProvider(p, result)
 	case "switch_route", "preview_route_change", "migrate_users":
 		dest, disconnect := num(q, "target_node_id"), q["disconnect_existing"].(bool)
 		_, err := a.bulk(false, BulkRequest{IDs: p.userIDs(a), Operation: "route", Target: &dest, Disconnect: &disconnect})
@@ -339,6 +354,13 @@ func (a *App) applyPlan(p *changePlan) (any, error) {
 	}
 	before := a.Config
 	switch op {
+	case "set_node_provider":
+		a.Nodes = maps.Clone(a.Nodes)
+		for _, raw := range q["node_ids"].([]any) {
+			n := a.Nodes[int(raw.(float64))]
+			n.ProviderID = num(q, "provider_id")
+			a.Nodes[n.ID] = n
+		}
 	case "create_user", "batch_create_users":
 		u, err := a.userFields(q, User{Enabled: true, Node: num(q, "node_id")})
 		if err != nil {
@@ -376,6 +398,9 @@ func (a *App) applyPlan(p *changePlan) (any, error) {
 		}
 		if q["name"] != nil {
 			n.Name = str(q, "name")
+		}
+		if q["provider_id"] != nil {
+			n.ProviderID = num(q, "provider_id")
 		}
 		if flag, ok := q["enabled"].(bool); ok {
 			n.Enabled = flag
