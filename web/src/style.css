@@ -525,3 +525,6 @@ tr.picked {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+aside { overflow-y: auto; }
+@media (max-height: 680px) { aside footer { display: none; } }

@@ -11,6 +11,7 @@ import (
 )
 
 type Input struct {
+	MCP                 keyCommand
 	Bulk                BulkRequest
 	Count               int
 	Provider            Provider
@@ -77,6 +78,19 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch action {
+	case "mcp":
+		peer, secure := mcpPeer(r)
+		if !secure {
+			http.Error(w, "密钥管理需要 HTTPS 或本机访问", 403)
+			return
+		}
+		out, e := a.keyAdmin(q.MCP, peer)
+		if e != nil {
+			fail(e.Error())
+			return
+		}
+		ok(out)
+		return
 	case "bulkUsers", "bulkNodes":
 		result, err := a.bulk(action == "bulkNodes", q.Bulk)
 		if err != nil {

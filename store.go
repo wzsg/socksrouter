@@ -86,8 +86,10 @@ type Conn struct {
 	client, remote net.Conn
 }
 type App struct {
-	pool  udpPool
-	rates map[int]packetRate
+	gateway     *mcpGateway
+	commitAudit *auditEntry
+	pool        udpPool
+	rates       map[int]packetRate
 	sync.Mutex
 	Config
 	db       *sql.DB
@@ -122,6 +124,8 @@ func openApp(dir string) *App {
  CREATE TABLE IF NOT EXISTS config(id INTEGER PRIMARY KEY CHECK(id=1), body BLOB NOT NULL);
  CREATE TABLE IF NOT EXISTS udp_traffic(hour INTEGER,user TEXT,node TEXT,up INTEGER,down INTEGER,PRIMARY KEY(hour,user,node));
  CREATE TABLE IF NOT EXISTS traffic(hour INTEGER,user TEXT,node TEXT,up INTEGER,down INTEGER,PRIMARY KEY(hour,user,node));`)
+	must(e)
+	_, e = db.Exec(mcpSchema)
 	must(e)
 	a := &App{pool: loadPool(), rates: map[int]packetRate{}, db: db, started: time.Now(), sessions: map[string]time.Time{}, attempts: map[string]int{}, pending: map[Key]Count{}, live: map[int]*Conn{}}
 	a.Config = Config{Users: map[int]User{}, Nodes: map[int]Node{}, Hashes: map[int]string{}, Secrets: map[int]string{}, Passwords: map[int]string{}, Settings: Settings{Timeout: 10, Idle: 300, Max: 10000, UDP: true, DefaultUDP: true, MaxUDP: a.pool.capacity(), UserUDP: 10, UDPIdle: 300, PPS: 1000, UDPTest: 5}, Events: []Event{}}
@@ -209,6 +213,11 @@ func (a *App) save() error {
 		_, e = tx.Exec("INSERT INTO "+table+" VALUES(?,?,?,?,?) ON CONFLICT DO UPDATE SET up=up+excluded.up,down=down+excluded.down", k.Hour, k.User, k.Node, c.Up, c.Down)
 		if e != nil {
 			return e
+		}
+	}
+	if a.commitAudit != nil {
+		if err := recordAudit(tx, *a.commitAudit); err != nil {
+			return err
 		}
 	}
 	if e = tx.Commit(); e == nil {

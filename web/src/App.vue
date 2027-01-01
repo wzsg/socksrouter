@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import McpAdmin from "./McpAdmin.vue";
 import UserGroups from "./UserGroups.vue";
 import BulkActions from "./BulkActions.vue";
 import Providers from "./Providers.vue";
@@ -45,6 +46,7 @@ const tabs = [
   "系统日志",
   "系统设置",
   "代理供应商",
+  "API 与 MCP",
 ];
 const icons = [
   LayoutDashboard,
@@ -55,6 +57,7 @@ const icons = [
   Logs,
   Settings,
   Building2,
+  KeyRound,
 ];
 const paths = [
   "/",
@@ -65,6 +68,7 @@ const paths = [
   "/logs",
   "/settings",
   "/providers",
+  "/mcp-admin",
 ];
 function currentPage() {
   const path =
@@ -697,7 +701,7 @@ onMounted(() => {
         />
         <rect x="225" y="95" width="90" height="90" rx="23" fill="#576df1" />
         <Boxes x="241" y="111" :size="58" color="white" /></svg
-      ><small>SOCKSROUTER &nbsp; / &nbsp; V1.1</small>
+      ><small>SOCKSROUTER &nbsp; / &nbsp; V1.2</small>
     </section>
     <main>
       <form v-if="mode" @submit.prevent="run(login)">
@@ -752,14 +756,14 @@ onMounted(() => {
     <aside :class="{ expanded: menu }">
       <div class="logo"><Boxes /> SocksRouter</div>
       <button
-        v-for="i in [0, 1, 2, 3, 7, 4, 5, 6]"
+        v-for="i in [0, 1, 2, 3, 7, 4, 5, 8, 6]"
         :key="i"
         :class="{ active: i === page }"
         @click="go(i)"
       >
         <component :is="icons[i]" />{{ tabs[i] }}
       </button>
-      <footer>SOCKSROUTER &nbsp; V1.1</footer>
+      <footer>SOCKSROUTER &nbsp; V1.2</footer>
     </aside>
     <main>
       <header>
@@ -894,6 +898,7 @@ onMounted(() => {
             </table>
           </section>
         </div>
+        <McpAdmin v-if="page === 8" :request="api" @notice="toast" />
         <Providers
           v-if="page === 7"
           :items="providers"

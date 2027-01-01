@@ -7,6 +7,7 @@ services:
       - "${SOCKS_BIND:-127.0.0.1:1080}:1080"
       - "${UDP_HOST_IP:-127.0.0.1}:${UDP_PORTS:-20000-20031}:${UDP_PORTS:-20000-20031}/udp"
     environment:
+      MCP_TRUSTED_PROXY: "${MCP_TRUSTED_PROXY:-}"
       UDP_PUBLIC_IP: "${UDP_PUBLIC_IP:-127.0.0.1}"
       UDP_PORTS: "${UDP_PORTS:-20000-20031}"
       UDP_BIND_IP: 0.0.0.0
