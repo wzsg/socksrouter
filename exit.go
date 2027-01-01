@@ -135,12 +135,15 @@ func (a *App) prepareNode(r *http.Request, action, token string, q *Input) error
 			return errors.New("节点不存在")
 		}
 	}
+	if err := validateNodeDate(n.Expires); err != nil {
+		return err
+	}
 	if importing {
 		host, port, login, pw, e := parseProxyLine(q.Line)
 		if e != nil {
 			return e
 		}
-		n = Node{ProviderID: n.ProviderID, Host: host, Port: port, Login: login, Protocol: n.Protocol, Enabled: true, UDP: n.UDP}
+		n = Node{ProviderID: n.ProviderID, Expires: n.Expires, Host: host, Port: port, Login: login, Protocol: n.Protocol, Enabled: true, UDP: n.UDP}
 		q.Clear = false
 		q.Password = pw
 		n.Name, e = a.importName(n)

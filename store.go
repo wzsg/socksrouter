@@ -36,6 +36,7 @@ type User struct {
 }
 type Node struct {
 	ProviderID int
+	Expires    string // Optional supplier date. Informational only, independent of Enabled.
 	ExitCheck
 	UDP                         bool
 	RelayMode, RelayHost        string

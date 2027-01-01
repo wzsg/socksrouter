@@ -248,6 +248,14 @@ func (a *App) describe(k keyInfo, p *changePlan) error {
 			return errors.New("连接已结束")
 		}
 	case "create_node", "update_node":
+		if date, ok := q["expires"].(string); ok {
+			if err := validateNodeDate(date); err != nil {
+				return err
+			}
+			impact["previous_expires"] = a.Nodes[id].Expires
+			impact["expires"] = date
+			impact["expiry_reminder_only"] = true
+		}
 		if q["provider_id"] != nil {
 			provider, err := a.linkTarget(k, num(q, "provider_id"))
 			if err != nil {
@@ -401,6 +409,9 @@ func (a *App) applyPlan(p *changePlan) (any, error) {
 		}
 		if q["provider_id"] != nil {
 			n.ProviderID = num(q, "provider_id")
+		}
+		if date, ok := q["expires"].(string); ok {
+			n.Expires = date
 		}
 		if flag, ok := q["enabled"].(bool); ok {
 			n.Enabled = flag

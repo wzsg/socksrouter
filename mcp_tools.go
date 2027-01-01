@@ -40,8 +40,9 @@ func init() {
 	flag := obj{"type": "boolean"}
 	fields := obj{
 		"id": positive, "node_id": nonnegative, "group_id": nonnegative, "source_node_id": positive, "target_node_id": nonnegative,
-		"user_ids":    obj{"type": "array", "minItems": 1, "maxItems": 100, "uniqueItems": true, "items": positive},
-		"provider_id": nonnegative, "website": obj{"type": "string", "minLength": 1, "maxLength": 2048},
+		"user_ids":      obj{"type": "array", "minItems": 1, "maxItems": 100, "uniqueItems": true, "items": positive},
+		"expiry_status": obj{"type": "string", "enum": []string{"unset", "active", "soon", "today", "expired"}},
+		"provider_id":   nonnegative, "website": obj{"type": "string", "minLength": 1, "maxLength": 2048},
 		"page": positive, "page_size": obj{"type": "integer", "minimum": 1, "maximum": 100},
 		"days":            obj{"type": "integer", "minimum": 1, "maximum": 31},
 		"count":           obj{"type": "integer", "minimum": 1, "maximum": 100},
@@ -82,8 +83,8 @@ func init() {
 	add("get_overview", "system:read", "查询服务启动时间、在线数及上海时间今日流量（字节）", "", false)
 	add("list_users", "users:read", "按名称、分组、节点、在线及启用状态查询用户，默认每页 50 条", "query group_id node_id enabled online page page_size", false)
 	add("get_user", "users:read", "按 ID 查用户配置与配额，不返回密码", "!id", false)
-	add("list_nodes", "nodes:read", "查询节点和最近检测结果。按 provider_id 筛选供应商，0 表示未关联。包含停用节点，不返回认证信息", "query enabled provider_id page page_size", false)
-	add("get_node", "nodes:read", "查询指定上游代理节点", "!id", false)
+	add("list_nodes", "nodes:read", "查询节点和最近检测结果。按 provider_id 筛选供应商，0 表示未关联。包含停用节点。expiry_status 可选 unset 未设置、active 超过7天、soon 剩余1至7天、today 今天、expired 已过期，按北京时间仅提醒", "query enabled provider_id expiry_status page page_size", false)
+	add("get_node", "nodes:read", "查询节点及到期日期 expires、到期状态和剩余天数，未设置时 days_remaining 为 null", "!id", false)
 	add("get_node_users", "users:read", "按节点 ID 列出关联用户", "!node_id page page_size", false)
 	add("list_groups", "groups:read", "查询用户分组及人数", "page page_size", false)
 	add("list_routes", "routes:read", "列出用户 ID 与节点 ID 的映射，0 表示直连", "node_id page page_size", false)
@@ -103,8 +104,8 @@ func init() {
 	add("update_user", "users:write", "仅变更给出的字段。expires 为空串取消到期，额度字节数和连接上限为 0 时不限", "!id display_name group_id limit_bytes max_connections expires udp enabled", true)
 	add("disable_user", "users:write", "禁用用户并断开全部会话", "!id", true)
 	add("reset_quota", "users:quota", "重置用户当前周期用量，保留历史", "!id", true)
-	add("create_node", "nodes:write", "创建停用的无认证上游节点，host 必须是公网 IP。凭据在网页填入。指定 provider_id 需 providers:write", "!name !host !port !protocol provider_id", true)
-	add("update_node", "nodes:write", "改名、启停或关联供应商。provider_id 需 providers:write，0 表示解除。仅禁用会断开连接，不改变地址或凭据", "!id name enabled provider_id", true)
+	add("create_node", "nodes:write", "创建停用的无认证上游节点，host 必须是公网 IP。凭据在网页填入。指定 provider_id 需 providers:write。可选 expires 为 YYYY-MM-DD，仅提醒", "!name !host !port !protocol provider_id expires", true)
+	add("update_node", "nodes:write", "改名、启停或关联供应商。provider_id 需 providers:write，0 表示解除。expires 为 YYYY-MM-DD，空串清除，仅提醒。仅禁用会断开连接", "!id name enabled provider_id expires", true)
 	add("disconnect_session", "sessions:kick", "只断开指定会话，不禁用账号", "!id", true)
 	const route = "!user_ids !target_node_id !disconnect_existing"
 	add("switch_route", "routes:write", "切换 1–100 个用户的出口；0 表示直连，切换会关闭这些用户的 UDP 回退", route, true)
@@ -165,12 +166,15 @@ func (a *App) readTool(action string, q obj, k keyInfo) (any, error) {
 			rows = append(rows, row)
 		}
 	case "list_nodes", "get_node":
+		today := expiryToday(time.Now())
 		for _, id := range sortedIDs(a.Nodes) {
 			n := a.Nodes[id]
-			if !filter("provider_id", float64(n.ProviderID)) || !filter("enabled", n.Enabled) || !match(n.Name+" "+n.Country) {
+			expiry := n.expiryOn(today)
+			if !filter("expiry_status", expiry.ExpiryStatus) || !filter("provider_id", float64(n.ProviderID)) || !filter("enabled", n.Enabled) || !match(n.Name+" "+n.Country) {
 				continue
 			}
 			row := obj{"id": id, "name": n.Name, "host": n.Host, "port": n.Port, "protocol": n.Protocol, "enabled": n.Enabled, "udp": n.UDP, "provider_id": n.ProviderID, "country": n.Country, "exit_ip": n.ExitIP, "checked_at": n.CheckedAt, "last_check_failed": n.CheckError != ""}
+			row["expires"], row["expiry_status"], row["days_remaining"] = n.Expires, expiry.ExpiryStatus, expiry.DaysRemaining
 			if action == "get_node" && id == num(q, "id") {
 				return row, nil
 			}

@@ -31,7 +31,16 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var q Input
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384)).Decode(&q) != nil {
+	// Older admin pages omit Expires. Only an explicit empty string clears it.
+	payload := struct {
+		*Input
+		Node struct {
+			*Node
+			Expires *string
+		}
+	}{Input: &q}
+	payload.Node.Node = &q.Node
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384)).Decode(&payload) != nil {
 		http.Error(w, "参数无效", 400)
 		return
 	}
@@ -140,7 +149,7 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		tcp, udp := a.today("TCP"), a.today("UDP")
-		ok(map[string]any{"today": Count{tcp.Up + udp.Up, tcp.Down + udp.Down}, "todayTCP": tcp, "todayUDP": udp, "udpInfo": a.udpInfo(), "capacity": a.pool.capacity(), "total": a.total, "admin": a.Admin, "users": a.Users, "groups": a.Groups, "nodes": a.Nodes, "providers": providers, "settings": a.Settings, "live": live, "events": a.Events, "started": a.started})
+		ok(map[string]any{"today": Count{tcp.Up + udp.Up, tcp.Down + udp.Down}, "todayTCP": tcp, "todayUDP": udp, "udpInfo": a.udpInfo(), "capacity": a.pool.capacity(), "total": a.total, "admin": a.Admin, "users": a.Users, "groups": a.Groups, "nodes": a.nodeViews(), "providers": providers, "settings": a.Settings, "live": live, "events": a.Events, "started": a.started})
 		return
 	case "credentials":
 		u, found := a.Users[q.ID]
@@ -194,6 +203,11 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 	}
 	nodeAction := action == "node" || action == "importNode" || action == "test"
 	if nodeAction {
+		if payload.Node.Expires != nil {
+			q.Node.Expires = *payload.Node.Expires
+		} else if action == "node" {
+			q.Node.Expires = a.Nodes[q.Node.ID].Expires
+		}
 		if e := a.prepareNode(r, action, token, &q); e != nil {
 			fail(e.Error())
 			return

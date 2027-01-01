@@ -153,6 +153,25 @@ const route = (u: any) =>
   u.Node ? state.value.nodes[u.Node]?.Name : "本机直连";
 const date = (t = Date.now()) =>
   new Date(t + 28800000).toISOString().slice(0, 10);
+const expiryFilter = ref("");
+const expiryLabels: Record<string, string> = {
+  expired: "已过期",
+  today: "今天到期",
+  soon: "1–7 天内到期",
+  active: "剩余超过 7 天",
+  unset: "未设置日期",
+};
+const expiryCounts = computed(() => {
+  const counts: Record<string, number> = {};
+  for (const n of nodes.value)
+    counts[n.ExpiryStatus] = (counts[n.ExpiryStatus] || 0) + 1;
+  return counts;
+});
+function expiryLabel(n: any) {
+  if (n.ExpiryStatus === "expired") return `已过期 ${-n.DaysRemaining} 天`;
+  if (n.ExpiryStatus === "today") return "今天到期";
+  return `剩余 ${n.DaysRemaining} 天`;
+}
 const start = ref(date(Date.now() - 6 * 86400000)),
   end = ref(date());
 const hour = (d: string) => Date.parse(d + "T00:00:00+08:00") / 3600000;
@@ -358,6 +377,7 @@ function go(i: number, push = true) {
 
   selected.value.clear();
   statusFilter.value = "";
+  expiryFilter.value = "";
   groupFilter.value = "";
   page.value = i;
   query.value = filter.value = "";
@@ -457,6 +477,7 @@ function open(type: string, row: any = {}, bulk = false) {
     Max: 100,
     GroupID: type === "用户" ? groupFilter.value || 0 : 0,
     ProviderID: 0,
+    Expires: "",
     UDP: type === "用户" && state.value.settings.DefaultUDP,
     MaxUDP: 0,
     RelayMode: "",
@@ -579,6 +600,7 @@ const rows = computed<any[]>(() =>
         groupFilter.value === "" ||
         x.GroupID === groupFilter.value) &&
       (!statusFilter.value || rowStatus(x) === statusFilter.value) &&
+      (page.value !== 3 || !expiryFilter.value || x.ExpiryStatus === expiryFilter.value) &&
       (!filter.value ||
         (page.value === 1
           ? route(x)
@@ -601,7 +623,7 @@ const rows = computed<any[]>(() =>
 const picked = computed(() =>
   selectable.value ? rows.value.filter((x) => selected.value.has(x.ID)) : [],
 );
-watch([query, filter, groupFilter, statusFilter, page, mode], () =>
+watch([query, filter, groupFilter, statusFilter, expiryFilter, page, mode], () =>
   selected.value.clear(),
 );
 watch(picked, (items) => {
@@ -943,6 +965,12 @@ onMounted(() => {
                 {{ v }}
               </option>
             </select>
+            <select v-if="page === 3" v-model="expiryFilter" aria-label="按到期日期筛选">
+              <option value="">全部到期状态</option>
+              <option v-for="(label, status) in expiryLabels" :key="status" :value="status">
+                {{ label }}（{{ expiryCounts[status] || 0 }}）
+              </option>
+            </select>
             <select
               v-if="selectable"
               v-model="statusFilter"
@@ -1016,6 +1044,7 @@ onMounted(() => {
                       3: [
                         '节点',
                         '代理供应商',
+                        '到期日期',
                         '协议',
                         '地址',
                         '出口 IP / 国家',
@@ -1199,6 +1228,13 @@ onMounted(() => {
                   <template v-if="page === 3"
                     ><td>{{ x.Name }} {{ x.Enabled ? "" : "（禁用）" }}</td>
                     <td>{{ providerName(x.ProviderID) }}</td>
+                    <td class="node-expiry">
+                      <template v-if="x.Expires">
+                        <time :datetime="x.Expires">{{ x.Expires }}</time>
+                        <small :class="x.ExpiryStatus">{{ expiryLabel(x) }}</small>
+                      </template>
+                      <span v-else>未设置</span>
+                    </td>
                     <td>
                       {{ x.Protocol }}
                       <small>{{ x.UDP ? "支持 UDP" : "仅 TCP" }}</small>
@@ -1579,6 +1615,12 @@ onMounted(() => {
                 </option>
               </select></label
             >
+            <label for="node-expires">到期日期（可选）</label>
+            <div class="row date-edit">
+              <input id="node-expires" type="date" min="0001-01-01" max="9999-12-31" v-model="form.Expires" />
+              <button type="button" class="link" :disabled="!form.Expires" @click="form.Expires = ''">清除日期</button>
+            </div>
+            <small>按北京时间提前 7 天提醒，过期不会停用节点或断开连接。</small>
             <label
               >协议<select v-model="form.Protocol">
                 <option>SOCKS5</option>

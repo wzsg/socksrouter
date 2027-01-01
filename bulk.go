@@ -71,18 +71,21 @@ func (a *App) bulk(nodes bool, b BulkRequest) (any, error) {
 		if !nodes || b.Target == nil || !a.providerExists(*b.Target) {
 			return nil, errors.New("请选择有效供应商")
 		}
-	case "kick", "reset", "expiry":
+	case "kick", "reset":
 		if nodes {
 			return nil, invalid
 		}
-		if op == "expiry" {
-			if b.Expires == nil {
-				return nil, invalid
+	case "expiry":
+		if b.Expires == nil {
+			return nil, invalid
+		}
+		if nodes {
+			if err := validateNodeDate(*b.Expires); err != nil {
+				return nil, err
 			}
-			if *b.Expires != "" {
-				if _, err := time.Parse(time.DateOnly, *b.Expires); err != nil {
-					return nil, errors.New("日期无效")
-				}
+		} else if *b.Expires != "" {
+			if _, err := time.Parse(time.DateOnly, *b.Expires); err != nil {
+				return nil, errors.New("日期无效")
 			}
 		}
 	default:
@@ -123,6 +126,8 @@ func (a *App) bulk(nodes bool, b BulkRequest) (any, error) {
 				n.Enabled = op == "enable"
 			case "provider":
 				n.ProviderID = *b.Target
+			case "expiry":
+				n.Expires = *b.Expires
 			case "udpOn":
 				n.UDP = true
 			case "udpOff":

@@ -76,7 +76,7 @@ const primary = computed(() =>
 );
 const extra = computed(() =>
   props.nodesMode
-    ? ["enable", "disable", "udp", "export"]
+    ? ["expiry", "enable", "disable", "udp", "export"]
     : ["kick", "reset", "expiry", "udp"],
 );
 const kind = computed(() => (props.nodesMode ? "节点" : "用户"));
@@ -343,15 +343,16 @@ async function submit() {
         >
         <template v-else-if="op === 'expiry'"
           ><label
-            >有效期至<input
+            >{{ nodesMode ? "到期日期" : "有效期至" }}<input
               v-model="expiry"
               type="date"
               :disabled="permanent"
               required /></label
           ><label
-            ><input type="checkbox" v-model="permanent" /> 永久有效</label
-          ></template
-        >
+            ><input type="checkbox" v-model="permanent" /> {{ nodesMode ? "清除到期日期" : "永久有效" }}</label
+          >
+          <small v-if="nodesMode">仅用于提醒，不会更改启停状态或断开连接。</small>
+        </template>
         <template v-else-if="op === 'udp'"
           ><label
             >UDP 状态<select required v-model="udp">

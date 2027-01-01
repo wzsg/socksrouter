@@ -9,6 +9,7 @@ const props = defineProps<{
 const emit = defineEmits(["close", "refresh"]);
 const text = ref(""),
   providerID = ref(0),
+  expires = ref(""),
   protocol = ref("SOCKS5"),
   udp = ref(false),
   running = ref(false),
@@ -42,6 +43,7 @@ async function submit() {
   stop.value = false;
   const node = {
     ProviderID: providerID.value,
+    Expires: expires.value,
     Protocol: protocol.value,
     UDP: protocol.value === "SOCKS5" && udp.value,
   };
@@ -115,6 +117,8 @@ async function submit() {
             <option v-for="p in providers" :value="p.ID">{{ p.Name }}</option>
           </select></label
         >
+        <label>到期日期（可选）<input v-model="expires" type="date" min="0001-01-01" max="9999-12-31" /></label>
+        <small>本批节点共用，仅作提醒，不影响启用状态。</small>
         <label
           >代理协议<select v-model="protocol">
             <option>SOCKS5</option>

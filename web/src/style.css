@@ -499,6 +499,34 @@ td .link svg {
 .table-scroll table {
   margin-top: 0;
 }
+.node-expiry {
+  font-variant-numeric: tabular-nums;
+}
+.node-expiry span {
+  color: #71809a;
+}
+.node-expiry small {
+  width: fit-content;
+  margin-top: 3px;
+}
+.node-expiry :is(.soon, .today, .expired) {
+  padding: 1px 7px;
+  border-radius: 6px;
+  color: #995000;
+  background: #fff1d9;
+  font-weight: 550;
+}
+.node-expiry .expired {
+  color: #b1293c;
+  background: #ffeaee;
+}
+.date-edit {
+  margin-bottom: 6px;
+}
+.date-edit input {
+  flex: 1;
+  min-width: 150px;
+}
 .table-scroll input[type="checkbox"] {
   width: 17px;
   height: 17px;
