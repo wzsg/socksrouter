@@ -46,10 +46,9 @@ type keyInfo struct {
 	LastIP                              string
 }
 type keyCommand struct {
-	Action, ID              string
-	NodeLogin, NodePassword string
-	Version, Before         int64
-	Policy                  keyPolicy
+	Action, ID      string
+	Version, Before int64
+	Policy          keyPolicy
 }
 type auditEntry struct {
 	Seq, At                                       int64

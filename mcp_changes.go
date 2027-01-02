@@ -48,23 +48,10 @@ func (g *mcpGateway) review(c keyCommand, ip string) (any, error) {
 	if e != nil || !k.active() || k.Version != p.Version {
 		return nil, errors.New("授权已变化")
 	}
-	var sealed []byte
-	if c.Action == "approve" && p.Arguments["web_auth"] == true {
-		if len(c.NodeLogin) == 0 || len(c.NodeLogin) > 255 || len(c.NodePassword) == 0 || len(c.NodePassword) > 255 || strings.Contains(c.NodeLogin, ":") || strings.IndexFunc(c.NodeLogin, unicode.IsControl) >= 0 || strings.IndexFunc(c.NodePassword, unicode.IsControl) >= 0 {
-			return nil, errors.New("账号和密码各需 1 至 255 字节，不允许控制字符，账号不能含冒号")
-		}
-		raw, err := json.Marshal([2]string{c.NodeLogin, c.NodePassword})
-		if err != nil {
-			return nil, errors.New("认证信息无效")
-		}
-		sealed = g.app.box.Seal(nil, nil, raw, []byte("plan:"+p.ID))
-		clear(raw)
-	}
 	if e = recordAudit(g.app.db, auditEntry{KeyID: p.KeyID, IP: ip, RequestID: nonce(12), Action: "admin." + c.Action + "." + p.Operation, Target: "preview=" + p.RequestID + " " + targetSummary(p.Arguments), Outcome: "ok"}); e != nil {
 		return nil, errors.New("审计写入失败")
 	}
 	if c.Action == "approve" {
-		p.sealedAuth = sealed
 		p.Approved = true
 	} else {
 		delete(g.plans, c.ID)
@@ -82,7 +69,22 @@ func (g *mcpGateway) preview(k keyInfo, op string, q obj, ev *auditEntry) (any, 
 	if len(g.plans) >= 500 || perKey >= 50 {
 		return nil, errors.New("待处理计划过多，请稍后再试")
 	}
-	p := &changePlan{ID: nonce(24), RequestID: ev.RequestID, KeyID: k.ID, Version: k.Version, Operation: op, Arguments: q, Expires: time.Now().Unix() + 300, RequireApproval: k.RequireApproval || (op == "create_node" && q["web_auth"] == true)}
+	p := &changePlan{ID: nonce(24), RequestID: ev.RequestID, KeyID: k.ID, Version: k.Version, Operation: op, Arguments: q, Expires: time.Now().Unix() + 300, RequireApproval: k.RequireApproval}
+	if op == "create_node" && (q["username"] != nil || q["password"] != nil) {
+		login, password := str(q, "username"), str(q, "password")
+		if len(login) == 0 || len(login) > 255 || len(password) == 0 || len(password) > 255 || strings.Contains(login, ":") || strings.IndexFunc(login, unicode.IsControl) >= 0 || strings.IndexFunc(password, unicode.IsControl) >= 0 {
+			return nil, errors.New("上游账号和密码需同时提供，各为 1 至 255 字节，不能含控制字符，账号不能含冒号")
+		}
+		raw, err := json.Marshal([2]string{login, password})
+		if err != nil {
+			return nil, errors.New("认证信息无效")
+		}
+		p.sealedAuth = g.app.box.Seal(nil, nil, raw, []byte("plan:"+p.ID))
+		clear(raw)
+		p.Arguments = maps.Clone(q)
+		delete(p.Arguments, "username")
+		delete(p.Arguments, "password")
+	}
 	if err := g.app.describe(k, p); err != nil {
 		return nil, err
 	}
@@ -285,8 +287,8 @@ func (a *App) describe(k keyInfo, p *changePlan) error {
 				return errors.New("仅允许公网 IP")
 			}
 			impact["enabled"] = false
-			if q["web_auth"] == true {
-				impact["requires_web_credentials"] = true
+			if len(p.sealedAuth) > 0 {
+				impact["auth_configured"] = true
 			}
 		} else {
 			if a.Nodes[id].ID == 0 || len(q) == 1 {
@@ -416,10 +418,7 @@ func (a *App) applyPlan(p *changePlan) (any, error) {
 		n := a.Nodes[id]
 		if op == "create_node" {
 			var auth [2]string
-			if q["web_auth"] == true {
-				if !p.Approved || len(p.sealedAuth) == 0 {
-					return nil, errors.New("缺少网页认证信息")
-				}
+			if len(p.sealedAuth) > 0 {
 				raw, err := a.box.Open(nil, nil, p.sealedAuth, []byte("plan:"+p.ID))
 				if err != nil {
 					return nil, errors.New("计划认证信息不可用")

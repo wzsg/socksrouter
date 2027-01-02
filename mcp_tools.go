@@ -49,7 +49,7 @@ func init() {
 		"max_connections": nonnegative, "limit_bytes": obj{"type": "integer", "minimum": 0, "maximum": 9007199254740991},
 		"port":     obj{"type": "integer", "minimum": 1, "maximum": 65535},
 		"protocol": obj{"type": "string", "enum": []string{"SOCKS5", "HTTP"}},
-		"web_auth": flag, "disconnect_existing": flag, "udp": flag, "enabled": flag, "online": flag,
+		"username": obj{"type": "string", "minLength": 1, "maxLength": 255}, "password": obj{"type": "string", "minLength": 1, "maxLength": 255, "writeOnly": true}, "disconnect_existing": flag, "udp": flag, "enabled": flag, "online": flag,
 	}
 	fields["node_ids"] = fields["user_ids"]
 	for _, k := range []string{"name", "display_name", "query", "expires", "host", "plan_id"} {
@@ -104,7 +104,7 @@ func init() {
 	add("update_user", "users:write", "仅变更给出的字段。expires 为空串取消到期，额度字节数和连接上限为 0 时不限", "!id display_name group_id limit_bytes max_connections expires udp enabled", true)
 	add("disable_user", "users:write", "禁用用户并断开全部会话", "!id", true)
 	add("reset_quota", "users:quota", "重置用户当前周期用量，保留历史", "!id", true)
-	add("create_node", "nodes:write", "创建停用上游节点，host 必须是公网 IP。需认证时设置 web_auth=true，由管理员在网页审批时填写账号密码，禁止在 MCP 传入凭据。指定 provider_id 需 providers:write。可选 expires 为 YYYY-MM-DD，仅提醒", "!name !host !port !protocol provider_id expires web_auth", true)
+	add("create_node", "nodes:write", "创建停用上游节点，host 必须是公网 IP。认证时同时传 username 和 password，仅限上游节点凭据，预览不回显。指定 provider_id 需 providers:write。可选 expires 为 YYYY-MM-DD，仅提醒", "!name !host !port !protocol provider_id expires username password", true)
 	add("update_node", "nodes:write", "改名、启停或关联供应商。provider_id 需 providers:write，0 表示解除。expires 为 YYYY-MM-DD，空串清除，仅提醒。仅禁用会断开连接", "!id name enabled provider_id expires", true)
 	add("disconnect_session", "sessions:kick", "只断开指定会话，不禁用账号", "!id", true)
 	const route = "!user_ids !target_node_id !disconnect_existing"

@@ -147,7 +147,9 @@ proxy1.example.com:7085:alice:example-password
 | 今天到期 | `today` | 0 |
 | 已过期 | `expired` | 负数 |
 
-需要上游认证时，在 MCP 的 `create_node` 参数中设置 `web_auth: true`，只提交公开的节点信息。进入「API 与 MCP → 审批」，核对目标 IP、端口和协议，填写上游账号和密码并批准。即使密钥平时免审批，这一步也必需。原客户端在预览后五分钟内使用 `apply_change` 提交，超时需重新预览。凭据由网页直接提交给服务器，审批期间加密暂存，提交后沿用已有节点密码加密存储。新节点保持停用。`get_node` 和 `list_nodes` 的 `auth_configured` 表示已配置账号密码，不代表连接测试成功。省略 `web_auth` 时沿用无认证创建流程。
+需要上游认证时，在 MCP 的 `create_node` 中同时传入 `username` 和 `password` 字符串。无认证时省略两者。原客户端在五分钟内用 `apply_change` 提交，只有密钥本身要求审批时才需网页批准，无需网页填密。旧参数 `web_auth` 已移除。节点创建后保持停用。通过 `get_node` 和 `list_nodes` 的 `auth_configured` 核对是否已配置认证，连接状态需另行检测。
+
+远程请求使用 HTTPS。明文参数可能被客户端保留，避免记录请求体或将凭据放入名称等公开字段。服务端预览、审批和审计均不展示账号密码。计划中的凭据加密暂存，提交后密码沿用节点加密存储。
 
 使用 MCP 时，`list_nodes` 可按 `expiry_status` 筛选，`get_node` 可查询指定节点，两者均需 `nodes:read`。具备 `nodes:write` 后，可在 `create_node` 或 `update_node` 中传入 `expires`。例如调用 `update_node` 并传入 `{"id":12,"expires":"2030-06-30"}`，核对预览后再用 `apply_change` 提交。传空字符串清除日期，更新时省略该字段保留原值。
 
