@@ -474,7 +474,7 @@ async function copy(value: string) {
         <small v-if="edit.Scopes.includes('providers:delete')" class="red">
           可永久删除未关联节点的供应商及其已保存的账号、密码和备注。
         </small>
-        <small>密钥无法管理其他密钥或导出密码。节点检测会访问外部检测服务。</small>
+        <small>“用户查询”允许按 ID 读取 SOCKS5 用户账号和密码，只读预设也包含此权限。密钥无法管理其他密钥。节点检测会访问外部检测服务。</small>
         <p class="red" v-if="error" role="alert">{{ error }}</p>
         <button class="primary" :disabled="busy || !edit.Scopes.length">
           {{ edit.ID ? "保存修改" : "创建并显示密钥" }}

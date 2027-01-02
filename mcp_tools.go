@@ -82,7 +82,8 @@ func init() {
 	add("whoami", "", "查询当前密钥的权限、到期时间和审批要求", "", false)
 	add("get_overview", "system:read", "查询服务启动时间、在线数及上海时间今日流量（字节）", "", false)
 	add("list_users", "users:read", "按名称、分组、节点、在线及启用状态查询用户，默认每页 50 条", "query group_id node_id enabled online page page_size", false)
-	add("get_user", "users:read", "按 ID 查用户配置与配额，不返回密码", "!id", false)
+	add("get_user", "users:read", "按 ID 查用户配置与配额，账号密码使用 get_user_credentials 查询", "!id", false)
+	add("get_user_credentials", "users:read", "按用户 ID 查询单个 SOCKS5 用户的账号、明文密码和已配置的公网连接地址。仅在明确需要用户鉴权信息时调用", "!id", false)
 	add("list_nodes", "nodes:read", "查询节点和最近检测结果。按 provider_id 筛选供应商，0 表示未关联。包含停用节点。expiry_status 可选 unset 未设置、active 超过7天、soon 剩余1至7天、today 今天、expired 已过期，按北京时间仅提醒", "query enabled provider_id expiry_status page page_size", false)
 	add("get_node", "nodes:read", "查询节点及到期日期 expires、到期状态和剩余天数，未设置时 days_remaining 为 null", "!id", false)
 	add("get_node_users", "users:read", "按节点 ID 列出关联用户", "!node_id page page_size", false)
@@ -99,8 +100,8 @@ func init() {
 	add("get_logs", "logs:read", "最新系统事件时间和分类，省略自由文本及访问目标", "page page_size", false)
 	add("test_node", "nodes:test", "通过已登记节点访问固定 IP2Location 检测出口，不修改配置，限并发", "!id", false)
 	const create = "!node_id group_id display_name limit_bytes max_connections expires udp"
-	add("create_user", "users:create", "新建一个用户，密码由服务器生成，仅网页可取。node_id=0 为直连，expires 格式 YYYY-MM-DD", create+" name", true)
-	add("batch_create_users", "users:create", "批量创建随机账号，密码仅网页可取，最多 100 个，node_id=0 为直连", "!count "+create, true)
+	add("create_user", "users:create", "新建一个用户，密码由服务器生成，可按 ID 调用 get_user_credentials 查询。node_id=0 为直连，expires 格式 YYYY-MM-DD", create+" name", true)
+	add("batch_create_users", "users:create", "批量创建随机账号，凭据可按 ID 调用 get_user_credentials 查询，最多 100 个，node_id=0 为直连", "!count "+create, true)
 	add("update_user", "users:write", "仅变更给出的字段。expires 为空串取消到期，额度字节数和连接上限为 0 时不限", "!id display_name group_id limit_bytes max_connections expires udp enabled", true)
 	add("disable_user", "users:write", "禁用用户并断开全部会话", "!id", true)
 	add("reset_quota", "users:quota", "重置用户当前周期用量，保留历史", "!id", true)
@@ -141,6 +142,17 @@ func (a *App) readTool(action string, q obj, k keyInfo) (any, error) {
 	switch action {
 	case "whoami":
 		return obj{"key_id": k.ID, "scopes": k.Scopes, "expires": k.Expires, "rpm": k.RPM, "approval": k.RequireApproval}, nil
+	case "get_user_credentials":
+		id := num(q, "id")
+		u, ok := a.Users[id]
+		if !ok {
+			return nil, errors.New("用户不存在")
+		}
+		password := a.Passwords[id]
+		if password == "" {
+			return nil, errors.New("该用户没有可读取的密码，请在用户管理中重新保存密码")
+		}
+		return obj{"id": id, "username": u.Name, "password": password, "endpoint": env("PUBLIC_SOCKS_ENDPOINT", "")}, nil
 	case "get_overview":
 		return obj{"users": len(a.Users), "nodes": len(a.Nodes), "sessions": len(a.live), "started": a.started, "today_tcp": a.today("TCP"), "today_udp": a.today("UDP")}, nil
 	case "list_users", "get_user", "get_node_users", "list_routes":

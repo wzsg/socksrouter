@@ -72,7 +72,7 @@ func recordAudit(db auditWriter, e auditEntry) error {
 func nonce(n int) string { return base64.RawURLEncoding.EncodeToString(random(n)) }
 
 var scopeLabels = map[string]string{
-	"system:read": "系统概况", "users:read": "用户查询", "users:create": "创建用户", "users:write": "修改用户与启停", "users:quota": "重置流量额度",
+	"system:read": "系统概况", "users:read": "用户查询（含代理账号密码）", "users:create": "创建用户", "users:write": "修改用户与启停", "users:quota": "重置流量额度",
 	"groups:read": "用户分组", "nodes:read": "上游节点查询", "nodes:write": "新增及修改节点", "nodes:test": "检测登记节点",
 	"routes:read": "出口映射查询", "routes:write": "切换出口与迁移", "routes:direct": "允许选择本机直连", "sessions:read": "在线会话", "sessions:kick": "断开会话",
 	"providers:read": "供应商查询", "providers:write": "新增、修改及关联供应商", "providers:delete": "删除未关联的供应商",
