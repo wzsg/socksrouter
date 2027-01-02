@@ -183,7 +183,7 @@ function change(k: Key, action: string) {
     await reload();
   });
 }
-function review(p: any, approve: boolean) {
+function review(p: any, approve: boolean, form?: HTMLFormElement) {
   if (
     !confirm(
       "确认" +
@@ -196,7 +196,9 @@ function review(p: any, approve: boolean) {
   )
     return;
   run(async () => {
-    await send(approve ? "approve" : "reject", { ID: p.ID });
+    const credentials = approve && form ? Object.fromEntries(new FormData(form)) : {};
+    await send(approve ? "approve" : "reject", { ID: p.ID, ...credentials });
+    form?.reset();
     await reload();
   });
 }
@@ -337,7 +339,17 @@ async function copy(value: string) {
           <pre>{{
             JSON.stringify({ 参数: p.Arguments, 影响: p.Impact }, null, 2)
           }}</pre>
-          <div class="row" v-if="!p.Approved">
+          <form v-if="!p.Approved && p.Arguments.web_auth" autocomplete="off"
+            @submit.prevent="review(p, true, $event.target as HTMLFormElement)">
+            <p>核对上游地址和协议后再授权。凭据仅用于本节点，提交后节点保持停用。</p>
+            <div class="row">
+              <input name="NodeLogin" placeholder="上游账号" aria-label="上游账号" required maxlength="255" />
+              <input type="password" name="NodePassword" placeholder="上游密码" aria-label="上游密码" autocomplete="new-password" required maxlength="255" />
+              <button type="submit" class="primary" :disabled="busy">填写凭据并批准</button>
+              <button type="button" :disabled="busy" @click="review(p, false)">拒绝</button>
+            </div>
+          </form>
+          <div class="row" v-else-if="!p.Approved">
             <button class="primary" :disabled="busy" @click="review(p, true)">
               批准此计划</button
             ><button :disabled="busy" @click="review(p, false)">拒绝</button>

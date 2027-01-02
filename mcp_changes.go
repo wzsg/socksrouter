@@ -22,6 +22,7 @@ type changePlan struct {
 	Arguments                       obj
 	Impact                          obj
 	fingerprint                     [32]byte
+	sealedAuth                      []byte // Never serialized with the plan.
 }
 
 func (g *mcpGateway) pendingPlans() []*changePlan {
@@ -47,10 +48,23 @@ func (g *mcpGateway) review(c keyCommand, ip string) (any, error) {
 	if e != nil || !k.active() || k.Version != p.Version {
 		return nil, errors.New("授权已变化")
 	}
+	var sealed []byte
+	if c.Action == "approve" && p.Arguments["web_auth"] == true {
+		if len(c.NodeLogin) == 0 || len(c.NodeLogin) > 255 || len(c.NodePassword) == 0 || len(c.NodePassword) > 255 || strings.Contains(c.NodeLogin, ":") || strings.IndexFunc(c.NodeLogin, unicode.IsControl) >= 0 || strings.IndexFunc(c.NodePassword, unicode.IsControl) >= 0 {
+			return nil, errors.New("账号和密码各需 1 至 255 字节，不允许控制字符，账号不能含冒号")
+		}
+		raw, err := json.Marshal([2]string{c.NodeLogin, c.NodePassword})
+		if err != nil {
+			return nil, errors.New("认证信息无效")
+		}
+		sealed = g.app.box.Seal(nil, nil, raw, []byte("plan:"+p.ID))
+		clear(raw)
+	}
 	if e = recordAudit(g.app.db, auditEntry{KeyID: p.KeyID, IP: ip, RequestID: nonce(12), Action: "admin." + c.Action + "." + p.Operation, Target: "preview=" + p.RequestID + " " + targetSummary(p.Arguments), Outcome: "ok"}); e != nil {
 		return nil, errors.New("审计写入失败")
 	}
 	if c.Action == "approve" {
+		p.sealedAuth = sealed
 		p.Approved = true
 	} else {
 		delete(g.plans, c.ID)
@@ -68,7 +82,7 @@ func (g *mcpGateway) preview(k keyInfo, op string, q obj, ev *auditEntry) (any, 
 	if len(g.plans) >= 500 || perKey >= 50 {
 		return nil, errors.New("待处理计划过多，请稍后再试")
 	}
-	p := &changePlan{ID: nonce(24), RequestID: ev.RequestID, KeyID: k.ID, Version: k.Version, Operation: op, Arguments: q, Expires: time.Now().Unix() + 300, RequireApproval: k.RequireApproval}
+	p := &changePlan{ID: nonce(24), RequestID: ev.RequestID, KeyID: k.ID, Version: k.Version, Operation: op, Arguments: q, Expires: time.Now().Unix() + 300, RequireApproval: k.RequireApproval || (op == "create_node" && q["web_auth"] == true)}
 	if err := g.app.describe(k, p); err != nil {
 		return nil, err
 	}
@@ -271,6 +285,9 @@ func (a *App) describe(k keyInfo, p *changePlan) error {
 				return errors.New("仅允许公网 IP")
 			}
 			impact["enabled"] = false
+			if q["web_auth"] == true {
+				impact["requires_web_credentials"] = true
+			}
 		} else {
 			if a.Nodes[id].ID == 0 || len(q) == 1 {
 				return errors.New("节点不存在或没有变更")
@@ -398,9 +415,29 @@ func (a *App) applyPlan(p *changePlan) (any, error) {
 	case "create_node", "update_node":
 		n := a.Nodes[id]
 		if op == "create_node" {
+			var auth [2]string
+			if q["web_auth"] == true {
+				if !p.Approved || len(p.sealedAuth) == 0 {
+					return nil, errors.New("缺少网页认证信息")
+				}
+				raw, err := a.box.Open(nil, nil, p.sealedAuth, []byte("plan:"+p.ID))
+				if err != nil {
+					return nil, errors.New("计划认证信息不可用")
+				}
+				err = json.Unmarshal(raw, &auth)
+				clear(raw)
+				if err != nil || auth[0] == "" || auth[1] == "" {
+					return nil, errors.New("计划认证信息无效")
+				}
+			}
 			a.Next++
 			id = a.Next
 			n = Node{ID: id, Host: str(q, "host"), Port: num(q, "port"), Protocol: str(q, "protocol")}
+			if auth[0] != "" {
+				n.Login, n.HasPassword = auth[0], true
+				a.Secrets = maps.Clone(a.Secrets)
+				a.Secrets[id] = enc.EncodeToString(a.box.Seal(nil, nil, []byte(auth[1]), []byte(fmt.Sprint(id))))
+			}
 			result["created_id"] = id
 			a.commitAudit.Target += fmt.Sprintf(" created=%d", id)
 		}

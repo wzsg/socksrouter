@@ -47,9 +47,9 @@ func init() {
 		"days":            obj{"type": "integer", "minimum": 1, "maximum": 31},
 		"count":           obj{"type": "integer", "minimum": 1, "maximum": 100},
 		"max_connections": nonnegative, "limit_bytes": obj{"type": "integer", "minimum": 0, "maximum": 9007199254740991},
-		"port":                obj{"type": "integer", "minimum": 1, "maximum": 65535},
-		"protocol":            obj{"type": "string", "enum": []string{"SOCKS5", "HTTP"}},
-		"disconnect_existing": flag, "udp": flag, "enabled": flag, "online": flag,
+		"port":     obj{"type": "integer", "minimum": 1, "maximum": 65535},
+		"protocol": obj{"type": "string", "enum": []string{"SOCKS5", "HTTP"}},
+		"web_auth": flag, "disconnect_existing": flag, "udp": flag, "enabled": flag, "online": flag,
 	}
 	fields["node_ids"] = fields["user_ids"]
 	for _, k := range []string{"name", "display_name", "query", "expires", "host", "plan_id"} {
@@ -104,7 +104,7 @@ func init() {
 	add("update_user", "users:write", "仅变更给出的字段。expires 为空串取消到期，额度字节数和连接上限为 0 时不限", "!id display_name group_id limit_bytes max_connections expires udp enabled", true)
 	add("disable_user", "users:write", "禁用用户并断开全部会话", "!id", true)
 	add("reset_quota", "users:quota", "重置用户当前周期用量，保留历史", "!id", true)
-	add("create_node", "nodes:write", "创建停用的无认证上游节点，host 必须是公网 IP。凭据在网页填入。指定 provider_id 需 providers:write。可选 expires 为 YYYY-MM-DD，仅提醒", "!name !host !port !protocol provider_id expires", true)
+	add("create_node", "nodes:write", "创建停用上游节点，host 必须是公网 IP。需认证时设置 web_auth=true，由管理员在网页审批时填写账号密码，禁止在 MCP 传入凭据。指定 provider_id 需 providers:write。可选 expires 为 YYYY-MM-DD，仅提醒", "!name !host !port !protocol provider_id expires web_auth", true)
 	add("update_node", "nodes:write", "改名、启停或关联供应商。provider_id 需 providers:write，0 表示解除。expires 为 YYYY-MM-DD，空串清除，仅提醒。仅禁用会断开连接", "!id name enabled provider_id expires", true)
 	add("disconnect_session", "sessions:kick", "只断开指定会话，不禁用账号", "!id", true)
 	const route = "!user_ids !target_node_id !disconnect_existing"
@@ -174,6 +174,7 @@ func (a *App) readTool(action string, q obj, k keyInfo) (any, error) {
 				continue
 			}
 			row := obj{"id": id, "name": n.Name, "host": n.Host, "port": n.Port, "protocol": n.Protocol, "enabled": n.Enabled, "udp": n.UDP, "provider_id": n.ProviderID, "country": n.Country, "exit_ip": n.ExitIP, "checked_at": n.CheckedAt, "last_check_failed": n.CheckError != ""}
+			row["auth_configured"] = n.Login != "" && n.HasPassword
 			row["expires"], row["expiry_status"], row["days_remaining"] = n.Expires, expiry.ExpiryStatus, expiry.DaysRemaining
 			if action == "get_node" && id == num(q, "id") {
 				return row, nil
