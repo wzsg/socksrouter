@@ -23,12 +23,14 @@ type Item = {
   Name: string;
   DisplayName?: string;
   Node?: number;
+  ProviderID?: number;
   Protocol?: string;
   Enabled?: boolean;
   UDP?: boolean;
 };
 const props = defineProps<{
   nodesMode: boolean;
+  nodeLabel: (node: Item) => string;
   selected: Item[];
   users: Item[];
   nodes: Item[];
@@ -306,7 +308,7 @@ async function submit() {
               <option disabled :value="null">请选择出口</option>
               <option :value="0">本机直连</option>
               <option v-for="n in routes" :value="n.ID">
-                {{ n.Name }}{{ n.UDP ? " · TCP + UDP" : " · 仅 TCP" }}
+                {{ nodeLabel(n) }}{{ n.UDP ? " · TCP + UDP" : " · 仅 TCP" }}
               </option>
             </select></label
           >

@@ -149,6 +149,8 @@ async function probeUDP(id: number) {
 }
 const online = computed(() => new Set(live.value.map((c) => c.UID)).size);
 const count = (id: number) => live.value.filter((c) => c.UID === id).length;
+const nodeLabel = (node: { Name: string; ProviderID?: number }) =>
+  node.Name + " · " + providerName(node.ProviderID || 0);
 const route = (u: any) =>
   u.Node ? state.value.nodes[u.Node]?.Name : "本机直连";
 const date = (t = Date.now()) =>
@@ -603,7 +605,7 @@ const rows = computed<any[]>(() =>
       (page.value !== 3 || !expiryFilter.value || x.ExpiryStatus === expiryFilter.value) &&
       (!filter.value ||
         (page.value === 1
-          ? route(x)
+          ? String(x.Node || 0)
           : page.value === 3
             ? String(x.ProviderID || 0)
             : x.Kind) === filter.value) &&
@@ -612,7 +614,7 @@ const rows = computed<any[]>(() =>
           page.value === 3
             ? providerName(x.ProviderID)
             : page.value === 1
-              ? groupName(x.GroupID)
+              ? [groupName(x.GroupID), route(x), x.Node ? providerName(state.value.nodes[x.Node]?.ProviderID) : ""]
               : "",
         )
         .join(" ")
@@ -957,13 +959,15 @@ onMounted(() => {
             </select>
             <select v-if="page === 1 || page === 5" v-model="filter">
               <option value="">全部{{ page === 1 ? "出口" : "类型" }}</option>
-              <option
-                v-for="v in page === 1
-                  ? ['本机直连', ...nodes.map((n) => n.Name)]
-                  : ['操作', '认证', '代理', '连接']"
-              >
-                {{ v }}
-              </option>
+              <template v-if="page === 1">
+                <option value="0">本机直连</option>
+                <option v-for="n in nodes" :key="n.ID" :value="String(n.ID)">
+                  {{ nodeLabel(n) }}
+                </option>
+              </template>
+              <template v-else>
+                <option v-for="v in ['操作', '认证', '代理', '连接']" :key="v">{{ v }}</option>
+              </template>
             </select>
             <select v-if="page === 3" v-model="expiryFilter" aria-label="按到期日期筛选">
               <option value="">全部到期状态</option>
@@ -990,6 +994,7 @@ onMounted(() => {
             v-if="selectable"
             :key="page"
             :nodes-mode="page === 3"
+            :node-label="nodeLabel"
             :groups="groups"
             :selected="picked"
             :users="users"
@@ -1098,7 +1103,10 @@ onMounted(() => {
                         alt=""
                         loading="lazy"
                       />
-                      {{ route(x) }}<small>UDP · {{ udpStatus(x) }}</small>
+                      {{ route(x) }}
+                      <small>
+                        <template v-if="x.Node">{{ providerName(state.nodes[x.Node]?.ProviderID) }} · </template>UDP · {{ udpStatus(x) }}
+                      </small>
                     </td>
                     <td>{{ count(x.ID) }}</td>
                     <td>
@@ -1694,7 +1702,7 @@ onMounted(() => {
               >
                 <option :value="0">本机直连</option>
                 <option v-for="n in nodes" :value="n.ID">
-                  {{ n.Name }}{{ n.Enabled ? "" : "（禁用）" }}
+                  {{ nodeLabel(n) }}{{ n.Enabled ? "" : "（禁用）" }}
                 </option>
               </select></label
             >
