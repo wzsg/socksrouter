@@ -110,17 +110,28 @@ watch(groups, () => {
     groupFilter.value = "";
 });
 function filterMembers(id: number) {
-  query.value = filter.value = statusFilter.value = "";
+  query.value = filter.value = providerFilter.value = statusFilter.value = "";
   groupFilter.value = id;
 }
 const providers = computed<any[]>(() =>
   Object.values(state.value.providers || {}),
 );
+const providerFilter = ref("");
+watch(providers, () => {
+  const id = Number(providerFilter.value);
+  if (id && !state.value.providers?.[id]) providerFilter.value = "";
+});
+function matchesProvider(row: any) {
+  if (!providerFilter.value) return true;
+  if (page.value === 1 && !row.Node) return providerFilter.value === "direct";
+  const node = page.value === 1 ? state.value.nodes[row.Node] : row;
+  return String(node?.ProviderID || 0) === providerFilter.value;
+}
 const providerName = (id: number) =>
   state.value.providers?.[id]?.Name || "未关联";
 function showProviderNodes(id: number) {
   go(3);
-  filter.value = String(id);
+  providerFilter.value = String(id);
 }
 const users = computed<any[]>(() => Object.values(state.value.users)),
   nodes = computed<any[]>(() => Object.values(state.value.nodes)),
@@ -382,7 +393,7 @@ function go(i: number, push = true) {
   expiryFilter.value = "";
   groupFilter.value = "";
   page.value = i;
-  query.value = filter.value = "";
+  query.value = filter.value = providerFilter.value = "";
   menu.value = false;
   if (i === 4) stats().catch((e) => toast(e.message));
   if (i === 0) draw();
@@ -603,12 +614,9 @@ const rows = computed<any[]>(() =>
         x.GroupID === groupFilter.value) &&
       (!statusFilter.value || rowStatus(x) === statusFilter.value) &&
       (page.value !== 3 || !expiryFilter.value || x.ExpiryStatus === expiryFilter.value) &&
+      matchesProvider(x) &&
       (!filter.value ||
-        (page.value === 1
-          ? String(x.Node || 0)
-          : page.value === 3
-            ? String(x.ProviderID || 0)
-            : x.Kind) === filter.value) &&
+        (page.value === 1 ? String(x.Node || 0) : x.Kind) === filter.value) &&
       Object.values(x)
         .concat(
           page.value === 3
@@ -625,7 +633,7 @@ const rows = computed<any[]>(() =>
 const picked = computed(() =>
   selectable.value ? rows.value.filter((x) => selected.value.has(x.ID)) : [],
 );
-watch([query, filter, groupFilter, statusFilter, expiryFilter, page, mode], () =>
+watch([query, filter, providerFilter, groupFilter, statusFilter, expiryFilter, page, mode], () =>
   selected.value.clear(),
 );
 watch(picked, (items) => {
@@ -947,13 +955,14 @@ onMounted(() => {
               </option>
             </select>
             <select
-              v-if="page === 3"
-              v-model="filter"
+              v-if="page === 1 || page === 3"
+              v-model="providerFilter"
               aria-label="按供应商筛选"
             >
               <option value="">全部供应商</option>
+              <option v-if="page === 1" value="direct">本机直连</option>
               <option value="0">未关联</option>
-              <option v-for="p in providers" :value="String(p.ID)">
+              <option v-for="p in providers" :key="p.ID" :value="String(p.ID)">
                 {{ p.Name }}
               </option>
             </select>
